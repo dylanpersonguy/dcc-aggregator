@@ -1,0 +1,525 @@
+{-# STDLIB_VERSION 6 #-}
+{-# CONTENT_TYPE DAPP #-}
+{-# SCRIPT_TYPE ACCOUNT #-}
+
+# ═══════════════════════════════════════════════════════════════
+# VaultCore — Deposit/withdraw, share accounting, fee management
+# ═══════════════════════════════════════════════════════════════
+#
+# Each VaultCore instance manages ONE vault. The vault accepts a
+# single deposit asset, mints shares pro-rata, routes funds to a
+# strategy adapter, and handles withdrawals deterministically.
+#
+# Deployment: one instance per vault
+# ═══════════════════════════════════════════════════════════════
+
+# ─── Constants ────────────────────────────────────────────────
+
+let BPS_BASE       = 10_000
+let PRECISION_8    = 100_000_000
+let MS_PER_YEAR    = 31_557_600_000
+
+# ─── Storage Keys ─────────────────────────────────────────────
+
+func keyVaultId()                     = "vault:id"
+func keyRegistryAddr()                = "vault:registryAddr"
+func keyAssetId()                     = "vault:assetId"
+func keyTotalAssets()                 = "vault:totalAssets"
+func keyIdleAssets()                  = "vault:idleAssets"
+func keyStrategyAssets()              = "vault:strategyAssets"
+func keyTotalShares()                 = "vault:totalShares"
+func keyUserShares(addr: String)      = "vault:userShares:" + addr
+func keyLastHarvestTs()               = "vault:lastHarvestTs"
+func keyDepositCap()                  = "vault:depositCap"
+func keyWithdrawFeeBps()              = "vault:withdrawFeeBps"
+func keyManagementFeeBps()            = "vault:managementFeeBps"
+func keyPerformanceFeeBps()           = "vault:performanceFeeBps"
+func keyStrategyAddr()                = "vault:strategyAddr"
+func keyBootstrapShares()             = "vault:bootstrapShares"
+func keyMinSharesIssuance()           = "vault:minSharesIssuance"
+func keyMaxSlippageBps()              = "vault:maxSlippageBps"
+func keyMaxStrategyAllocBps()         = "vault:maxStrategyAllocBps"
+func keyHarvestCooldownMs()           = "vault:harvestCooldownMs"
+func keyFeeRecipient()                = "vault:feeRecipient"
+func keyInitialized()                 = "vault:initialized"
+func keyPaused()                      = "vault:paused"
+func keyEmergencyMode()               = "vault:emergencyMode"
+
+# ─── Getters ──────────────────────────────────────────────────
+
+func getTotalAssets()    = valueOrElse(getInteger(this, keyTotalAssets()), 0)
+func getIdleAssets()     = valueOrElse(getInteger(this, keyIdleAssets()), 0)
+func getStrategyAssets() = valueOrElse(getInteger(this, keyStrategyAssets()), 0)
+func getTotalShares()    = valueOrElse(getInteger(this, keyTotalShares()), 0)
+func getUserShares(addr: String) = valueOrElse(getInteger(this, keyUserShares(addr)), 0)
+func getDepositCap()     = valueOrElse(getInteger(this, keyDepositCap()), 0)
+func getWithdrawFeeBps() = valueOrElse(getInteger(this, keyWithdrawFeeBps()), 10)
+func getMgmtFeeBps()     = valueOrElse(getInteger(this, keyManagementFeeBps()), 200)
+func getPerfFeeBps()     = valueOrElse(getInteger(this, keyPerformanceFeeBps()), 1000)
+func getBootstrapShares()= valueOrElse(getInteger(this, keyBootstrapShares()), 1000)
+func getMinShares()      = valueOrElse(getInteger(this, keyMinSharesIssuance()), 1000)
+func getHarvestCooldown()= valueOrElse(getInteger(this, keyHarvestCooldownMs()), 3_600_000)
+func getStrategyAddr()   = valueOrElse(getString(this, keyStrategyAddr()), "")
+func getRegistryAddr()   = getStringValue(this, keyRegistryAddr())
+func getAssetId()        = getStringValue(this, keyAssetId())
+func getFeeRecipient()   = getStringValue(this, keyFeeRecipient())
+func isPaused()          = valueOrElse(getBoolean(this, keyPaused()), true)
+func isEmergency()       = valueOrElse(getBoolean(this, keyEmergencyMode()), false)
+func isInitialized()     = valueOrElse(getBoolean(this, keyInitialized()), false)
+
+# ─── Auth Helpers ─────────────────────────────────────────────
+
+func registryAddress() = Address(fromBase58String(getRegistryAddr()))
+
+func isAdmin(addr: String) =
+  valueOrElse(getBoolean(registryAddress(), "role:admin:" + addr), false)
+
+func isGuardian(addr: String) =
+  valueOrElse(getBoolean(registryAddress(), "role:guardian:" + addr), false)
+
+func isKeeper(addr: String) =
+  valueOrElse(getBoolean(registryAddress(), "role:keeper:" + addr), false)
+
+func requireAdmin(caller: Address) =
+  if (!isAdmin(toBase58String(caller.bytes)))
+  then throw("E001: Not authorized")
+  else true
+
+func requireKeeper(caller: Address) = {
+  let addr = toBase58String(caller.bytes)
+  if (!isKeeper(addr) && !isAdmin(addr))
+  then throw("E001: Not authorized")
+  else true
+}
+
+func requireAdminOrGuardian(caller: Address) = {
+  let addr = toBase58String(caller.bytes)
+  if (!isAdmin(addr) && !isGuardian(addr))
+  then throw("E001: Not authorized")
+  else true
+}
+
+func requireNotPaused() =
+  if (isPaused()) then throw("E003: Vault is paused")
+  else true
+
+func requireInitialized() =
+  if (!isInitialized()) then throw("E019: Not initialized")
+  else true
+
+# ─── Asset Helpers ────────────────────────────────────────────
+
+func assetIdToPayment(assetStr: String) =
+  if (assetStr == "DCC") then unit
+  else fromBase58String(assetStr)
+
+func resolvePaymentAssetId(p: AttachedPayment) =
+  match p.assetId {
+    case b: ByteVector => toBase58String(b)
+    case _ => "DCC"
+  }
+
+# ─── Math ─────────────────────────────────────────────────────
+
+func calcSharesOnDeposit(depositAmt: Int, totalShares: Int, totalAssets: Int, bootstrap: Int) = {
+  if (totalShares == 0) then {
+    let shares = depositAmt - bootstrap
+    if (shares <= 0) then throw("Deposit too small for bootstrap")
+    else shares
+  } else {
+    fraction(depositAmt, totalShares, totalAssets)
+  }
+}
+
+func calcAssetsOnWithdraw(sharesIn: Int, totalShares: Int, totalAssets: Int) = {
+  if (totalShares == 0) then throw("E015: Zero total supply")
+  else fraction(sharesIn, totalAssets, totalShares)
+}
+
+func applyFeeBps(amount: Int, feeBps: Int) = {
+  let fee = fraction(amount, feeBps, BPS_BASE, CEILING)
+  (amount - fee, fee)
+}
+
+func calcManagementFee(totalAssets: Int, feeBps: Int, lastTs: Int, currentTs: Int) = {
+  let elapsed = currentTs - lastTs
+  if (elapsed <= 0) then 0
+  else fraction(fraction(totalAssets, feeBps, BPS_BASE), elapsed, MS_PER_YEAR)
+}
+
+func calcPerformanceFee(profit: Int, feeBps: Int) = {
+  if (profit <= 0) then 0
+  else fraction(profit, feeBps, BPS_BASE, CEILING)
+}
+
+# ═══════════════════════════════════════════════════════════════
+# CALLABLE FUNCTIONS
+# ═══════════════════════════════════════════════════════════════
+
+# ─── Initialize ───────────────────────────────────────────────
+
+@Callable(i)
+func initialize(
+  vaultId: String,
+  registryAddr: String,
+  assetId: String,
+  feeRecipient: String,
+  depositCap: Int,
+  withdrawFeeBps: Int,
+  managementFeeBps: Int,
+  performanceFeeBps: Int
+) = {
+  if (isInitialized()) then throw("E018: Already initialized")
+  else if (i.caller != this) then throw("E001: Not authorized")
+  else if (withdrawFeeBps > 100) then throw("E017: Fee exceeds maximum")
+  else if (managementFeeBps > 500) then throw("E017: Fee exceeds maximum")
+  else if (performanceFeeBps > 3000) then throw("E017: Fee exceeds maximum")
+  else [
+    BooleanEntry(keyInitialized(), true),
+    StringEntry(keyVaultId(), vaultId),
+    StringEntry(keyRegistryAddr(), registryAddr),
+    StringEntry(keyAssetId(), assetId),
+    StringEntry(keyFeeRecipient(), feeRecipient),
+    IntegerEntry(keyTotalAssets(), 0),
+    IntegerEntry(keyIdleAssets(), 0),
+    IntegerEntry(keyStrategyAssets(), 0),
+    IntegerEntry(keyTotalShares(), 0),
+    IntegerEntry(keyDepositCap(), depositCap),
+    IntegerEntry(keyWithdrawFeeBps(), withdrawFeeBps),
+    IntegerEntry(keyManagementFeeBps(), managementFeeBps),
+    IntegerEntry(keyPerformanceFeeBps(), performanceFeeBps),
+    IntegerEntry(keyBootstrapShares(), 1000),
+    IntegerEntry(keyMinSharesIssuance(), 1000),
+    IntegerEntry(keyMaxSlippageBps(), 100),
+    IntegerEntry(keyMaxStrategyAllocBps(), 9500),
+    IntegerEntry(keyHarvestCooldownMs(), 3_600_000),
+    IntegerEntry(keyLastHarvestTs(), lastBlock.timestamp),
+    BooleanEntry(keyPaused(), true),
+    BooleanEntry(keyEmergencyMode(), false)
+  ]
+}
+
+# ─── Deposit ──────────────────────────────────────────────────
+
+@Callable(i)
+func deposit() = {
+  strict _ = requireInitialized()
+  strict _ = requireNotPaused()
+
+  let payment    = i.payments[0]
+  let payAssetId = resolvePaymentAssetId(payment)
+  let expectedId = getAssetId()
+
+  if (payAssetId != expectedId) then throw("E007: Invalid asset")
+  else if (payment.amount <= 0) then throw("E008: Zero amount")
+  else {
+    let depositAmt   = payment.amount
+    let totalAssets0  = getTotalAssets()
+    let totalShares0  = getTotalShares()
+    let cap           = getDepositCap()
+    let bootstrap     = getBootstrapShares()
+    let minShares     = getMinShares()
+    let callerAddr    = toBase58String(i.caller.bytes)
+
+    if (cap > 0 && (totalAssets0 + depositAmt) > cap)
+    then throw("E009: Deposit cap exceeded")
+    else {
+      let sharesOut = calcSharesOnDeposit(depositAmt, totalShares0, totalAssets0, bootstrap)
+
+      if (sharesOut < minShares && totalShares0 > 0)
+      then throw("E012: Below minimum shares issuance")
+      else {
+        let existingShares = getUserShares(callerAddr)
+        let newTotalShares = if (totalShares0 == 0)
+          then sharesOut + bootstrap  # Include dead shares in total
+          else totalShares0 + sharesOut
+
+        [
+          IntegerEntry(keyTotalAssets(), totalAssets0 + depositAmt),
+          IntegerEntry(keyIdleAssets(), getIdleAssets() + depositAmt),
+          IntegerEntry(keyTotalShares(), newTotalShares),
+          IntegerEntry(keyUserShares(callerAddr), existingShares + sharesOut)
+        ]
+      }
+    }
+  }
+}
+
+# ─── Withdraw ─────────────────────────────────────────────────
+
+@Callable(i)
+func withdraw(sharesIn: Int) = {
+  strict _ = requireInitialized()
+  # Allow withdrawals even when paused (user safety)
+
+  let callerAddr    = toBase58String(i.caller.bytes)
+  let userSharesBal = getUserShares(callerAddr)
+  let totalShares0  = getTotalShares()
+  let totalAssets0  = getTotalAssets()
+  let idleAssets0   = getIdleAssets()
+
+  if (sharesIn <= 0) then throw("E008: Zero amount")
+  else if (sharesIn > userSharesBal) then throw("E010: Insufficient shares")
+  else {
+    let grossAssets = calcAssetsOnWithdraw(sharesIn, totalShares0, totalAssets0)
+
+    # Apply withdrawal fee
+    let wFeeBps        = getWithdrawFeeBps()
+    let (netAssets, fee) = applyFeeBps(grossAssets, wFeeBps)
+
+    if (netAssets > idleAssets0 && !isEmergency())
+    then throw("E011: Insufficient idle assets for withdrawal")
+    else {
+      let actualOut = min([netAssets, idleAssets0])
+      let feeRecip  = getFeeRecipient()
+      let assetId   = assetIdToPayment(getAssetId())
+
+      let transfers = [
+        ScriptTransfer(i.caller, actualOut, assetId),
+        IntegerEntry(keyUserShares(callerAddr), userSharesBal - sharesIn),
+        IntegerEntry(keyTotalShares(), totalShares0 - sharesIn),
+        IntegerEntry(keyTotalAssets(), totalAssets0 - grossAssets),
+        IntegerEntry(keyIdleAssets(), idleAssets0 - actualOut)
+      ]
+
+      if (fee > 0) then
+        transfers ++ [ScriptTransfer(Address(fromBase58String(feeRecip)), fee, assetId)]
+      else
+        transfers
+    }
+  }
+}
+
+# ─── Push to Strategy ────────────────────────────────────────
+
+@Callable(i)
+func pushToStrategy(amount: Int) = {
+  strict _ = requireInitialized()
+  strict _ = requireNotPaused()
+  strict _ = requireKeeper(i.caller)
+
+  let idle       = getIdleAssets()
+  let stratAddr  = getStrategyAddr()
+  let assetId    = assetIdToPayment(getAssetId())
+  let maxAllocBps= valueOrElse(getInteger(this, keyMaxStrategyAllocBps()), 9500)
+  let totalA     = getTotalAssets()
+  let stratA     = getStrategyAssets()
+
+  if (amount <= 0) then throw("E008: Zero amount")
+  else if (amount > idle) then throw("E011: Insufficient idle assets")
+  else if (stratAddr == "") then throw("E006: Strategy not approved")
+  else {
+    # Check allocation limit
+    let newStratAssets = stratA + amount
+    let allocBps = fraction(newStratAssets, BPS_BASE, totalA)
+    if (allocBps > maxAllocBps) then throw("Strategy allocation exceeds max")
+    else {
+      let stratAddress = Address(fromBase58String(stratAddr))
+      [
+        IntegerEntry(keyIdleAssets(), idle - amount),
+        IntegerEntry(keyStrategyAssets(), stratA + amount),
+        ScriptTransfer(stratAddress, amount, assetId)
+      ]
+    }
+  }
+}
+
+# ─── Recall from Strategy ────────────────────────────────────
+
+@Callable(i)
+func recallFromStrategy(amount: Int) = {
+  strict _ = requireInitialized()
+  strict _ = requireKeeper(i.caller)
+
+  let stratAddr = getStrategyAddr()
+  if (stratAddr == "") then throw("No strategy set")
+  else {
+    # This triggers a callback: strategy sends funds back
+    # The strategy must invoke `receiveFromStrategy` on this contract
+    let stratAddress = Address(fromBase58String(stratAddr))
+    strict result = invoke(stratAddress, "withdrawFromStrategy", [amount], [])
+    []
+  }
+}
+
+# ─── Receive Funds from Strategy ──────────────────────────────
+
+@Callable(i)
+func receiveFromStrategy() = {
+  strict _ = requireInitialized()
+
+  let stratAddr = getStrategyAddr()
+  let callerStr = toBase58String(i.caller.bytes)
+
+  if (callerStr != stratAddr) then throw("E001: Not authorized")
+  else {
+    let payment   = i.payments[0]
+    let received  = payment.amount
+    let idle0     = getIdleAssets()
+    let strat0    = getStrategyAssets()
+
+    let newStrat = if (strat0 >= received) then strat0 - received else 0
+
+    [
+      IntegerEntry(keyIdleAssets(), idle0 + received),
+      IntegerEntry(keyStrategyAssets(), newStrat)
+    ]
+  }
+}
+
+# ─── Harvest Report ───────────────────────────────────────────
+
+@Callable(i)
+func reportHarvest(newTotalManaged: Int) = {
+  strict _ = requireInitialized()
+  strict _ = requireKeeper(i.caller)
+
+  let lastTs    = valueOrElse(getInteger(this, keyLastHarvestTs()), 0)
+  let cooldown  = getHarvestCooldown()
+  let now       = lastBlock.timestamp
+
+  if ((now - lastTs) < cooldown) then throw("E013: Harvest cooldown not elapsed")
+  else {
+    let oldStratAssets = getStrategyAssets()
+    let totalAssets0   = getTotalAssets()
+    let feeRecip       = getFeeRecipient()
+    let assetId        = assetIdToPayment(getAssetId())
+
+    # Calculate profit
+    let profit = newTotalManaged - oldStratAssets
+
+    # Management fee (pro-rated)
+    let mgmtFee = calcManagementFee(totalAssets0, getMgmtFeeBps(), lastTs, now)
+
+    # Performance fee (on profit only)
+    let perfFee = calcPerformanceFee(profit, getPerfFeeBps())
+
+    let totalFees = mgmtFee + perfFee
+
+    # New total assets = old total - old strat + new strat - fees
+    let newTotalAssets = totalAssets0 - oldStratAssets + newTotalManaged - totalFees
+
+    let baseEntries = [
+      IntegerEntry(keyStrategyAssets(), newTotalManaged),
+      IntegerEntry(keyTotalAssets(), newTotalAssets),
+      IntegerEntry(keyLastHarvestTs(), now)
+    ]
+
+    # Fee distribution: deducted from idle when available
+    if (totalFees > 0) then {
+      let idle0 = getIdleAssets()
+      let feeFromIdle = min([totalFees, idle0])
+      baseEntries ++ [
+        IntegerEntry(keyIdleAssets(), idle0 - feeFromIdle)
+      ]
+    } else baseEntries
+  }
+}
+
+# ─── Set Strategy ─────────────────────────────────────────────
+
+@Callable(i)
+func setStrategy(stratAddr: String) = {
+  strict _ = requireInitialized()
+  strict _ = requireAdmin(i.caller)
+
+  # Verify strategy is approved in registry
+  let registry = registryAddress()
+  let approved = valueOrElse(getBoolean(registry, "registry:strategy:approved:" + stratAddr), false)
+  if (!approved) then throw("E006: Strategy not approved")
+  else [
+    StringEntry(keyStrategyAddr(), stratAddr)
+  ]
+}
+
+# ─── Admin: Update Fees ──────────────────────────────────────
+
+@Callable(i)
+func updateFees(withdrawBps: Int, mgmtBps: Int, perfBps: Int) = {
+  strict _ = requireAdmin(i.caller)
+  if (withdrawBps > 100) then throw("E017: Fee exceeds maximum")
+  else if (mgmtBps > 500) then throw("E017: Fee exceeds maximum")
+  else if (perfBps > 3000) then throw("E017: Fee exceeds maximum")
+  else [
+    IntegerEntry(keyWithdrawFeeBps(), withdrawBps),
+    IntegerEntry(keyManagementFeeBps(), mgmtBps),
+    IntegerEntry(keyPerformanceFeeBps(), perfBps)
+  ]
+}
+
+# ─── Admin: Update Deposit Cap ────────────────────────────────
+
+@Callable(i)
+func setDepositCap(cap: Int) = {
+  strict _ = requireAdmin(i.caller)
+  [IntegerEntry(keyDepositCap(), cap)]
+}
+
+# ─── Pause / Unpause ─────────────────────────────────────────
+
+@Callable(i)
+func pause() = {
+  strict _ = requireAdminOrGuardian(i.caller)
+  [BooleanEntry(keyPaused(), true)]
+}
+
+@Callable(i)
+func unpause() = {
+  strict _ = requireAdmin(i.caller)
+  [BooleanEntry(keyPaused(), false)]
+}
+
+# ─── Emergency Mode ──────────────────────────────────────────
+
+@Callable(i)
+func enableEmergencyMode() = {
+  strict _ = requireAdminOrGuardian(i.caller)
+  [
+    BooleanEntry(keyEmergencyMode(), true),
+    BooleanEntry(keyPaused(), true)
+  ]
+}
+
+@Callable(i)
+func disableEmergencyMode() = {
+  strict _ = requireAdmin(i.caller)
+  [BooleanEntry(keyEmergencyMode(), false)]
+}
+
+# ─── Read-only: Preview Deposit ──────────────────────────────
+
+@Callable(i)
+func previewDeposit(amount: Int) = {
+  let totalS = getTotalShares()
+  let totalA = getTotalAssets()
+  let bootstrap = getBootstrapShares()
+  let shares = calcSharesOnDeposit(amount, totalS, totalA, bootstrap)
+  ([], shares)
+}
+
+# ─── Read-only: Preview Withdraw ─────────────────────────────
+
+@Callable(i)
+func previewWithdraw(shares: Int) = {
+  let totalS = getTotalShares()
+  let totalA = getTotalAssets()
+  let gross  = calcAssetsOnWithdraw(shares, totalS, totalA)
+  let (net, fee) = applyFeeBps(gross, getWithdrawFeeBps())
+  ([], (net, fee))
+}
+
+# ─── Read-only: Share Price ──────────────────────────────────
+
+@Callable(i)
+func getSharePrice() = {
+  let totalA = getTotalAssets()
+  let totalS = getTotalShares()
+  let price = if (totalS == 0) then PRECISION_8
+              else fraction(totalA, PRECISION_8, totalS)
+  ([], price)
+}
+
+@Verifier(tx)
+func verify() = {
+  sigVerify(tx.bodyBytes, tx.proofs[0], tx.senderPublicKey)
+}

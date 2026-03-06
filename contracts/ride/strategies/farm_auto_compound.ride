@@ -1,0 +1,286 @@
+{-# STDLIB_VERSION 6 #-}
+{-# CONTENT_TYPE DAPP #-}
+{-# SCRIPT_TYPE ACCOUNT #-}
+
+# ═══════════════════════════════════════════════════════════════
+# farm_auto_compound.ride — LP Farm Auto-Compound Strategy
+# ═══════════════════════════════════════════════════════════════
+#
+# Vault Flow: DCC/CRStable LP or stDCC/DCC LP
+# 1. Receive LP tokens from vault
+# 2. Stake LP tokens into farm contract
+# 3. On harvest: claim farm rewards
+# 4. Swap rewards into LP underlying pair
+# 5. Add liquidity to get more LP tokens
+# 6. Re-stake compounded LP
+# 7. Report updated totalManaged to vault
+# ═══════════════════════════════════════════════════════════════
+
+# ─── Keys ─────────────────────────────────────────────────────
+
+func keyVaultAddr()       = "strategy:vaultAddr"
+func keyRegistryAddr()    = "strategy:registryAddr"
+func keyTotalManaged()    = "strategy:totalManaged"
+func keyPendingRewards()  = "strategy:pendingRewards"
+func keyHealth()          = "strategy:health"
+func keyLastReportTs()    = "strategy:lastReportTs"
+func keyInitialized()     = "strategy:initialized"
+func keyAssetId()         = "strategy:assetId"
+
+# Farm-specific keys
+func keyFarmAddr()        = "strategy:farmAddr"
+func keyRewardAssetId()   = "strategy:rewardAssetId"
+func keyDexAddr()         = "strategy:dexAddr"
+func keyLpTokenAId()      = "strategy:lpTokenAId"
+func keyLpTokenBId()      = "strategy:lpTokenBId"
+func keyMinCompoundAmt()  = "strategy:minCompoundAmount"
+
+# ─── Getters ──────────────────────────────────────────────────
+
+func getVaultAddr()       = getStringValue(this, keyVaultAddr())
+func getRegistryAddr()    = getStringValue(this, keyRegistryAddr())
+func getTotalManaged()    = valueOrElse(getInteger(this, keyTotalManaged()), 0)
+func getPendingRewards()  = valueOrElse(getInteger(this, keyPendingRewards()), 0)
+func getHealth()          = valueOrElse(getString(this, keyHealth()), "green")
+func getAssetId()         = getStringValue(this, keyAssetId())
+func getFarmAddr()        = getStringValue(this, keyFarmAddr())
+func getRewardAssetId()   = getStringValue(this, keyRewardAssetId())
+func getDexAddr()         = getStringValue(this, keyDexAddr())
+func getLpTokenAId()      = getStringValue(this, keyLpTokenAId())
+func getLpTokenBId()      = getStringValue(this, keyLpTokenBId())
+func getMinCompound()     = valueOrElse(getInteger(this, keyMinCompoundAmt()), 100_000)
+func isInitialized()      = valueOrElse(getBoolean(this, keyInitialized()), false)
+
+# ─── Auth ─────────────────────────────────────────────────────
+
+func requireVault(caller: Address) = {
+  if (toBase58String(caller.bytes) != getVaultAddr())
+  then throw("E001: Only vault can call strategy")
+  else true
+}
+
+func requireKeeper(caller: Address) = {
+  let registry = Address(fromBase58String(getRegistryAddr()))
+  let addr = toBase58String(caller.bytes)
+  let isKp = valueOrElse(getBoolean(registry, "role:keeper:" + addr), false)
+  let isAd = valueOrElse(getBoolean(registry, "role:admin:" + addr), false)
+  if (!isKp && !isAd) then throw("E001: Not authorized")
+  else true
+}
+
+func requireAdminOrGuardian(caller: Address) = {
+  let registry = Address(fromBase58String(getRegistryAddr()))
+  let addr = toBase58String(caller.bytes)
+  let isAd = valueOrElse(getBoolean(registry, "role:admin:" + addr), false)
+  let isGu = valueOrElse(getBoolean(registry, "role:guardian:" + addr), false)
+  if (!isAd && !isGu) then throw("E001: Not authorized")
+  else true
+}
+
+func assetIdToPayment(assetStr: String) =
+  if (assetStr == "DCC") then unit
+  else fromBase58String(assetStr)
+
+# ─── Initialize ───────────────────────────────────────────────
+
+@Callable(i)
+func initialize(
+  vaultAddr: String,
+  registryAddr: String,
+  assetId: String,
+  farmAddr: String,
+  rewardAssetId: String,
+  dexAddr: String,
+  lpTokenAId: String,
+  lpTokenBId: String
+) = {
+  if (isInitialized()) then throw("E018: Already initialized")
+  else if (i.caller != this) then throw("E001: Not authorized")
+  else [
+    BooleanEntry(keyInitialized(), true),
+    StringEntry(keyVaultAddr(), vaultAddr),
+    StringEntry(keyRegistryAddr(), registryAddr),
+    StringEntry(keyAssetId(), assetId),
+    StringEntry(keyFarmAddr(), farmAddr),
+    StringEntry(keyRewardAssetId(), rewardAssetId),
+    StringEntry(keyDexAddr(), dexAddr),
+    StringEntry(keyLpTokenAId(), lpTokenAId),
+    StringEntry(keyLpTokenBId(), lpTokenBId),
+    IntegerEntry(keyTotalManaged(), 0),
+    IntegerEntry(keyPendingRewards(), 0),
+    StringEntry(keyHealth(), "green"),
+    IntegerEntry(keyLastReportTs(), lastBlock.timestamp),
+    IntegerEntry(keyMinCompoundAmt(), 100_000)
+  ]
+}
+
+# ─── Deposit: Stake LP into Farm ─────────────────────────────
+
+@Callable(i)
+func depositToStrategy() = {
+  strict _ = requireVault(i.caller)
+  let payment  = i.payments[0]
+  let amount   = payment.amount
+  let managed  = getTotalManaged()
+  let farmAddr = Address(fromBase58String(getFarmAddr()))
+
+  # Stake LP tokens into the farm
+  strict stakeResult = invoke(farmAddr, "stake", [], [payment])
+
+  [
+    IntegerEntry(keyTotalManaged(), managed + amount),
+    IntegerEntry(keyLastReportTs(), lastBlock.timestamp)
+  ]
+}
+
+# ─── Withdraw: Unstake LP from Farm ──────────────────────────
+
+@Callable(i)
+func withdrawFromStrategy(amount: Int) = {
+  strict _ = requireVault(i.caller)
+  let managed   = getTotalManaged()
+  let farmAddr  = Address(fromBase58String(getFarmAddr()))
+  let assetId   = assetIdToPayment(getAssetId())
+  let vaultAddr = Address(fromBase58String(getVaultAddr()))
+
+  if (amount > managed) then throw("E011: Insufficient managed assets")
+  else {
+    # Unstake from farm
+    strict unstakeResult = invoke(farmAddr, "unstake", [amount], [])
+
+    [
+      IntegerEntry(keyTotalManaged(), managed - amount),
+      ScriptTransfer(vaultAddr, amount, assetId)
+    ]
+  }
+}
+
+# ─── Harvest & Compound ──────────────────────────────────────
+
+@Callable(i)
+func harvest() = {
+  strict _ = requireKeeper(i.caller)
+
+  let farmAddr    = Address(fromBase58String(getFarmAddr()))
+  let dexAddr     = Address(fromBase58String(getDexAddr()))
+  let rewardAsset = assetIdToPayment(getRewardAssetId())
+  let managed     = getTotalManaged()
+
+  # Step 1: Claim rewards from farm
+  strict claimResult = invoke(farmAddr, "claimRewards", [], [])
+
+  # Step 2: Check reward balance
+  let rewardBalance = match rewardAsset {
+    case b: ByteVector => assetBalance(this, b)
+    case _ => wavesBalance(this).available
+  }
+
+  if (rewardBalance < getMinCompound()) then {
+    # Not enough to compound, just report
+    let vaultAddr = Address(fromBase58String(getVaultAddr()))
+    strict report = invoke(vaultAddr, "reportHarvest", [managed], [])
+    [
+      IntegerEntry(keyPendingRewards(), rewardBalance),
+      IntegerEntry(keyLastReportTs(), lastBlock.timestamp)
+    ]
+  } else {
+    # Step 3: Swap half rewards to tokenA and half to tokenB
+    let halfReward = rewardBalance / 2
+    let tokenAAsset = assetIdToPayment(getLpTokenAId())
+    let tokenBAsset = assetIdToPayment(getLpTokenBId())
+
+    # Swap reward -> tokenA
+    strict swapA = invoke(dexAddr, "swap", [getLpTokenAId(), 0], [AttachedPayment(rewardAsset, halfReward)])
+
+    # Swap reward -> tokenB
+    strict swapB = invoke(dexAddr, "swap", [getLpTokenBId(), 0], [AttachedPayment(rewardAsset, rewardBalance - halfReward)])
+
+    # Step 4: Add liquidity
+    let balA = match tokenAAsset {
+      case b: ByteVector => assetBalance(this, b)
+      case _ => wavesBalance(this).available
+    }
+    let balB = match tokenBAsset {
+      case b: ByteVector => assetBalance(this, b)
+      case _ => wavesBalance(this).available
+    }
+
+    strict addLiq = invoke(dexAddr, "addLiquidity", [0],
+      [AttachedPayment(tokenAAsset, balA), AttachedPayment(tokenBAsset, balB)])
+
+    # Step 5: Stake new LP tokens
+    let lpAsset = assetIdToPayment(getAssetId())
+    let newLpBalance = match lpAsset {
+      case b: ByteVector => assetBalance(this, b)
+      case _ => wavesBalance(this).available
+    }
+
+    if (newLpBalance > 0) then {
+      strict stakeResult = invoke(farmAddr, "stake", [], [AttachedPayment(lpAsset, newLpBalance)])
+
+      let newManaged = managed + newLpBalance
+      let vaultAddr = Address(fromBase58String(getVaultAddr()))
+      strict report = invoke(vaultAddr, "reportHarvest", [newManaged], [])
+
+      [
+        IntegerEntry(keyTotalManaged(), newManaged),
+        IntegerEntry(keyPendingRewards(), 0),
+        IntegerEntry(keyLastReportTs(), lastBlock.timestamp)
+      ]
+    } else {
+      let vaultAddr = Address(fromBase58String(getVaultAddr()))
+      strict report = invoke(vaultAddr, "reportHarvest", [managed], [])
+      [IntegerEntry(keyLastReportTs(), lastBlock.timestamp)]
+    }
+  }
+}
+
+# ─── Emergency Exit ───────────────────────────────────────────
+
+@Callable(i)
+func emergencyExit() = {
+  strict _ = requireAdminOrGuardian(i.caller)
+
+  let managed   = getTotalManaged()
+  let farmAddr  = Address(fromBase58String(getFarmAddr()))
+  let assetId   = assetIdToPayment(getAssetId())
+  let vaultAddr = Address(fromBase58String(getVaultAddr()))
+
+  if (managed > 0) then {
+    # Force unstake everything
+    strict unstakeResult = invoke(farmAddr, "unstake", [managed], [])
+
+    [
+      IntegerEntry(keyTotalManaged(), 0),
+      IntegerEntry(keyPendingRewards(), 0),
+      StringEntry(keyHealth(), "red"),
+      IntegerEntry(keyLastReportTs(), lastBlock.timestamp),
+      ScriptTransfer(vaultAddr, managed, assetId)
+    ]
+  } else [
+    StringEntry(keyHealth(), "red"),
+    IntegerEntry(keyLastReportTs(), lastBlock.timestamp)
+  ]
+}
+
+# ─── Reporting ────────────────────────────────────────────────
+
+@Callable(i)
+func reportTotalManagedAssets() = ([], getTotalManaged())
+
+@Callable(i)
+func reportPendingRewards() = ([], getPendingRewards())
+
+@Callable(i)
+func reportHealthStatus() = ([], getHealth())
+
+@Callable(i)
+func updateHealth(status: String) = {
+  strict _ = requireKeeper(i.caller)
+  if (status != "green" && status != "yellow" && status != "red")
+  then throw("Invalid health status")
+  else [StringEntry(keyHealth(), status)]
+}
+
+@Verifier(tx)
+func verify() = sigVerify(tx.bodyBytes, tx.proofs[0], tx.senderPublicKey)

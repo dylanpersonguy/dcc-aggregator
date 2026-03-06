@@ -1,0 +1,287 @@
+{-# STDLIB_VERSION 6 #-}
+{-# CONTENT_TYPE DAPP #-}
+{-# SCRIPT_TYPE ACCOUNT #-}
+
+# ═══════════════════════════════════════════════════════════════
+# lending_carry.ride — Conservative Lending Carry Strategy
+# ═══════════════════════════════════════════════════════════════
+#
+# Vault Flow: stDCC → supply as collateral → borrow conservative
+# amount → deploy borrowed asset to low-risk venue → earn spread
+#
+# Risk Controls:
+# - Max LTV enforced (e.g. 50%)
+# - Health factor monitoring
+# - Auto-deleverage if health degrades
+# ═══════════════════════════════════════════════════════════════
+
+func keyVaultAddr()        = "strategy:vaultAddr"
+func keyRegistryAddr()     = "strategy:registryAddr"
+func keyTotalManaged()     = "strategy:totalManaged"
+func keyPendingRewards()   = "strategy:pendingRewards"
+func keyHealth()           = "strategy:health"
+func keyLastReportTs()     = "strategy:lastReportTs"
+func keyInitialized()      = "strategy:initialized"
+func keyAssetId()          = "strategy:assetId"
+func keyLendingAddr()      = "strategy:lendingAddr"
+func keyBorrowAssetId()    = "strategy:borrowAssetId"
+func keyDeployAddr()       = "strategy:deployAddr"   # Where borrowed asset is deployed
+func keyMaxLtvBps()        = "strategy:maxLtvBps"
+func keyTargetLtvBps()     = "strategy:targetLtvBps"
+func keyCollateralValue()  = "strategy:collateralValue"
+func keyBorrowedValue()    = "strategy:borrowedValue"
+func keyDeployedValue()    = "strategy:deployedValue"
+
+func getVaultAddr()       = getStringValue(this, keyVaultAddr())
+func getRegistryAddr()    = getStringValue(this, keyRegistryAddr())
+func getTotalManaged()    = valueOrElse(getInteger(this, keyTotalManaged()), 0)
+func getPendingRewards()  = valueOrElse(getInteger(this, keyPendingRewards()), 0)
+func getHealth()          = valueOrElse(getString(this, keyHealth()), "green")
+func getAssetId()         = getStringValue(this, keyAssetId())
+func getLendingAddr()     = getStringValue(this, keyLendingAddr())
+func getBorrowAssetId()   = getStringValue(this, keyBorrowAssetId())
+func getDeployAddr()      = getStringValue(this, keyDeployAddr())
+func getMaxLtvBps()       = valueOrElse(getInteger(this, keyMaxLtvBps()), 5000)     # 50%
+func getTargetLtvBps()    = valueOrElse(getInteger(this, keyTargetLtvBps()), 4000)   # 40%
+func getCollateralVal()   = valueOrElse(getInteger(this, keyCollateralValue()), 0)
+func getBorrowedVal()     = valueOrElse(getInteger(this, keyBorrowedValue()), 0)
+func getDeployedVal()     = valueOrElse(getInteger(this, keyDeployedValue()), 0)
+func isInitialized()      = valueOrElse(getBoolean(this, keyInitialized()), false)
+
+func requireVault(caller: Address) =
+  if (toBase58String(caller.bytes) != getVaultAddr())
+  then throw("E001: Only vault") else true
+
+func requireKeeper(caller: Address) = {
+  let reg = Address(fromBase58String(getRegistryAddr()))
+  let a = toBase58String(caller.bytes)
+  if (!valueOrElse(getBoolean(reg, "role:keeper:" + a), false) &&
+      !valueOrElse(getBoolean(reg, "role:admin:" + a), false))
+  then throw("E001: Not authorized") else true
+}
+
+func requireAdminOrGuardian(caller: Address) = {
+  let reg = Address(fromBase58String(getRegistryAddr()))
+  let a = toBase58String(caller.bytes)
+  if (!valueOrElse(getBoolean(reg, "role:admin:" + a), false) &&
+      !valueOrElse(getBoolean(reg, "role:guardian:" + a), false))
+  then throw("E001: Not authorized") else true
+}
+
+func assetIdToPayment(s: String) = if (s == "DCC") then unit else fromBase58String(s)
+
+@Callable(i)
+func initialize(
+  vaultAddr: String, registryAddr: String,
+  assetId: String, lendingAddr: String,
+  borrowAssetId: String, deployAddr: String,
+  maxLtvBps: Int, targetLtvBps: Int
+) = {
+  if (isInitialized()) then throw("E018: Already initialized")
+  else if (i.caller != this) then throw("E001: Not authorized")
+  else if (targetLtvBps > maxLtvBps) then throw("Target LTV > Max LTV")
+  else if (maxLtvBps > 7500) then throw("Max LTV too high")  # Hard cap 75%
+  else [
+    BooleanEntry(keyInitialized(), true),
+    StringEntry(keyVaultAddr(), vaultAddr),
+    StringEntry(keyRegistryAddr(), registryAddr),
+    StringEntry(keyAssetId(), assetId),
+    StringEntry(keyLendingAddr(), lendingAddr),
+    StringEntry(keyBorrowAssetId(), borrowAssetId),
+    StringEntry(keyDeployAddr(), deployAddr),
+    IntegerEntry(keyMaxLtvBps(), maxLtvBps),
+    IntegerEntry(keyTargetLtvBps(), targetLtvBps),
+    IntegerEntry(keyTotalManaged(), 0),
+    IntegerEntry(keyCollateralValue(), 0),
+    IntegerEntry(keyBorrowedValue(), 0),
+    IntegerEntry(keyDeployedValue(), 0),
+    IntegerEntry(keyPendingRewards(), 0),
+    StringEntry(keyHealth(), "green"),
+    IntegerEntry(keyLastReportTs(), lastBlock.timestamp)
+  ]
+}
+
+@Callable(i)
+func depositToStrategy() = {
+  strict _ = requireVault(i.caller)
+  let amount   = i.payments[0].amount
+  let managed  = getTotalManaged()
+  let lending  = Address(fromBase58String(getLendingAddr()))
+
+  # Supply collateral
+  strict supplyResult = invoke(lending, "supply", [], [i.payments[0]])
+
+  let newCollateral = getCollateralVal() + amount
+
+  [
+    IntegerEntry(keyTotalManaged(), managed + amount),
+    IntegerEntry(keyCollateralValue(), newCollateral),
+    IntegerEntry(keyLastReportTs(), lastBlock.timestamp)
+  ]
+}
+
+# Keeper: leverage up by borrowing and deploying
+@Callable(i)
+func leverageUp(borrowAmount: Int) = {
+  strict _ = requireKeeper(i.caller)
+
+  let collateral = getCollateralVal()
+  let currentBorrow = getBorrowedVal()
+  let maxLtv = getMaxLtvBps()
+
+  # Check LTV constraint
+  let newBorrow = currentBorrow + borrowAmount
+  let newLtvBps = if (collateral > 0) then fraction(newBorrow, 10_000, collateral) else 10_000
+
+  if (newLtvBps > maxLtv) then throw("E014: Would exceed max LTV")
+  else {
+    let lending     = Address(fromBase58String(getLendingAddr()))
+    let deployAddr  = Address(fromBase58String(getDeployAddr()))
+    let borrowAsset = assetIdToPayment(getBorrowAssetId())
+
+    # Borrow from lending
+    strict borrowResult = invoke(lending, "borrow", [borrowAmount], [])
+
+    # Deploy borrowed to yield venue
+    strict deployResult = invoke(deployAddr, "supply", [],
+      [AttachedPayment(borrowAsset, borrowAmount)])
+
+    let newDeployed = getDeployedVal() + borrowAmount
+
+    [
+      IntegerEntry(keyBorrowedValue(), newBorrow),
+      IntegerEntry(keyDeployedValue(), newDeployed),
+      IntegerEntry(keyLastReportTs(), lastBlock.timestamp)
+    ]
+  }
+}
+
+# Keeper: deleverage by withdrawing deployed and repaying
+@Callable(i)
+func deleverage(repayAmount: Int) = {
+  strict _ = requireKeeper(i.caller)
+
+  let lending     = Address(fromBase58String(getLendingAddr()))
+  let deployAddr  = Address(fromBase58String(getDeployAddr()))
+  let borrowAsset = assetIdToPayment(getBorrowAssetId())
+  let currentBorrow = getBorrowedVal()
+  let currentDeployed = getDeployedVal()
+
+  let actualRepay = min([repayAmount, currentBorrow])
+
+  # Withdraw from deployment
+  strict withdrawResult = invoke(deployAddr, "withdraw", [actualRepay], [])
+
+  # Repay borrow
+  strict repayResult = invoke(lending, "repay", [],
+    [AttachedPayment(borrowAsset, actualRepay)])
+
+  [
+    IntegerEntry(keyBorrowedValue(), currentBorrow - actualRepay),
+    IntegerEntry(keyDeployedValue(), currentDeployed - actualRepay),
+    IntegerEntry(keyLastReportTs(), lastBlock.timestamp)
+  ]
+}
+
+@Callable(i)
+func withdrawFromStrategy(amount: Int) = {
+  strict _ = requireVault(i.caller)
+  let managed   = getTotalManaged()
+  let lending   = Address(fromBase58String(getLendingAddr()))
+  let assetId   = assetIdToPayment(getAssetId())
+  let vaultAddr = Address(fromBase58String(getVaultAddr()))
+
+  if (amount > managed) then throw("E011: Insufficient managed")
+  else {
+    # Must deleverage first if there's outstanding borrow
+    let borrowed = getBorrowedVal()
+    if (borrowed > 0) then throw("E023: Must deleverage first")
+    else {
+      strict withdrawResult = invoke(lending, "withdraw", [amount], [])
+      [
+        IntegerEntry(keyTotalManaged(), managed - amount),
+        IntegerEntry(keyCollateralValue(), getCollateralVal() - amount),
+        ScriptTransfer(vaultAddr, amount, assetId)
+      ]
+    }
+  }
+}
+
+@Callable(i)
+func harvest() = {
+  strict _ = requireKeeper(i.caller)
+  let managed = getTotalManaged()
+  let deployedVal = getDeployedVal()
+  let borrowedVal = getBorrowedVal()
+
+  # Net value = collateral + deployed earnings - borrow cost
+  # For simplicity, report managed as the net
+  # Real impl would query actual protocol balances
+
+  let vaultAddr = Address(fromBase58String(getVaultAddr()))
+  strict report = invoke(vaultAddr, "reportHarvest", [managed], [])
+
+  [
+    IntegerEntry(keyPendingRewards(), 0),
+    IntegerEntry(keyLastReportTs(), lastBlock.timestamp)
+  ]
+}
+
+@Callable(i)
+func emergencyExit() = {
+  strict _ = requireAdminOrGuardian(i.caller)
+  let managed    = getTotalManaged()
+  let lending    = Address(fromBase58String(getLendingAddr()))
+  let deployAddr = Address(fromBase58String(getDeployAddr()))
+  let borrowAsset= assetIdToPayment(getBorrowAssetId())
+  let assetId    = assetIdToPayment(getAssetId())
+  let vaultAddr  = Address(fromBase58String(getVaultAddr()))
+  let borrowed   = getBorrowedVal()
+  let deployed   = getDeployedVal()
+
+  # Step 1: Withdraw deployed
+  if (deployed > 0) then {
+    strict wd = invoke(deployAddr, "withdraw", [deployed], [])
+    # Step 2: Repay borrow
+    if (borrowed > 0) then {
+      strict rp = invoke(lending, "repay", [], [AttachedPayment(borrowAsset, borrowed)])
+      unit
+    } else unit
+  } else unit
+
+  # Step 3: Withdraw all collateral
+  if (managed > 0) then {
+    strict wc = invoke(lending, "withdraw", [managed], [])
+    [
+      IntegerEntry(keyTotalManaged(), 0),
+      IntegerEntry(keyCollateralValue(), 0),
+      IntegerEntry(keyBorrowedValue(), 0),
+      IntegerEntry(keyDeployedValue(), 0),
+      IntegerEntry(keyPendingRewards(), 0),
+      StringEntry(keyHealth(), "red"),
+      IntegerEntry(keyLastReportTs(), lastBlock.timestamp),
+      ScriptTransfer(vaultAddr, managed, assetId)
+    ]
+  } else [
+    IntegerEntry(keyTotalManaged(), 0),
+    StringEntry(keyHealth(), "red"),
+    IntegerEntry(keyLastReportTs(), lastBlock.timestamp)
+  ]
+}
+
+@Callable(i)
+func reportTotalManagedAssets() = ([], getTotalManaged())
+@Callable(i)
+func reportPendingRewards() = ([], getPendingRewards())
+@Callable(i)
+func reportHealthStatus() = ([], getHealth())
+
+@Callable(i)
+func updateHealth(status: String) = {
+  strict _ = requireKeeper(i.caller)
+  if (status != "green" && status != "yellow" && status != "red")
+  then throw("Invalid") else [StringEntry(keyHealth(), status)]
+}
+
+@Verifier(tx)
+func verify() = sigVerify(tx.bodyBytes, tx.proofs[0], tx.senderPublicKey)

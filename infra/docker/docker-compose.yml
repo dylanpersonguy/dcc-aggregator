@@ -1,0 +1,29 @@
+# ═══════════════════════════════════════════════════════════════
+# Docker Compose — Local development & testing
+# ═══════════════════════════════════════════════════════════════
+
+services:
+  web:
+    build:
+      context: ../..
+      dockerfile: infra/docker/Dockerfile.web
+    ports:
+      - "3000:3000"
+    environment:
+      - DCC_NETWORK=testnet
+      - NEXT_PUBLIC_DCC_NODE_URL=https://testnet.decentralchain.io
+      - NEXT_PUBLIC_DCC_REGISTRY_ADDRESS=${DCC_REGISTRY_ADDRESS}
+    restart: unless-stopped
+
+  keeper:
+    build:
+      context: ../..
+      dockerfile: infra/docker/Dockerfile.keeper
+    environment:
+      - DCC_NETWORK=testnet
+      - DCC_NODE_URL=https://testnet.decentralchain.io
+      - DCC_REGISTRY_ADDRESS=${DCC_REGISTRY_ADDRESS}
+      - DCC_KEEPER_SEED=${DCC_KEEPER_SEED}
+      - KEEPER_DRY_RUN=false
+      - ALERT_WEBHOOK_URL=${ALERT_WEBHOOK_URL}
+    restart: unless-stopped

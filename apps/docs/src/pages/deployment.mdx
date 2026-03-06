@@ -1,0 +1,69 @@
+# Deployment Guide
+
+## Prerequisites
+
+- Node.js ≥ 20
+- pnpm 9+
+- DCC accounts with sufficient balance for deploy fees
+- Separate seed phrases for: admin, vault accounts, strategy accounts, keeper
+
+## Testnet Deploy
+
+```bash
+# Set environment
+export DCC_ADMIN_SEED="your admin seed phrase"
+export DCC_NODE_URL="https://testnet.decentralchain.io"
+export DCC_CHAIN_ID="T"
+
+# Optional: vault & strategy seeds
+export VAULT_STABLECOIN_SEED="..."
+export STRAT_LENDING_SUPPLY_SEED="..."
+
+# Run deploy
+pnpm tsx scripts/deploy/deploy-testnet.ts
+```
+
+The deploy script will:
+1. Deploy VaultRegistry contract
+2. Initialize registry
+3. Deploy VaultCore contracts (one per vault type)
+4. Deploy strategy contracts
+5. Register vaults in registry
+6. Wire strategies to vaults
+7. Grant roles (admin, keeper, guardian)
+
+## Mainnet Deploy
+
+```bash
+export DCC_ADMIN_SEED="your mainnet admin seed"
+pnpm tsx scripts/deploy/deploy-mainnet.ts
+```
+
+The mainnet script requires interactive confirmation at each step.
+
+## Smoke Tests
+
+After deploy, run smoke tests to verify:
+
+```bash
+export DCC_REGISTRY_ADDRESS="<deployed registry address>"
+export SMOKE_VAULT_ADDRESS="<a vault address>"
+export SMOKE_STRATEGY_ADDRESS="<a strategy address>"
+
+pnpm tsx scripts/smoke/run-all.ts
+```
+
+Checks: registry initialization, admin roles, vault registration, strategy wiring, share price sanity.
+
+## Post-Deploy Checklist
+
+- [ ] Registry initialized
+- [ ] Admin role granted
+- [ ] Guardian role granted
+- [ ] Keeper role granted to keeper account
+- [ ] All vaults registered and active
+- [ ] Strategies wired and approved
+- [ ] Share price = 1.0 (100_000_000) for fresh vaults
+- [ ] Keeper service started and performing harvests
+- [ ] Monitoring alerts configured
+- [ ] Smoke tests passing

@@ -1,0 +1,112 @@
+{-# STDLIB_VERSION 6 #-}
+{-# CONTENT_TYPE DAPP #-}
+{-# SCRIPT_TYPE ACCOUNT #-}
+
+# ═══════════════════════════════════════════════════════════════
+# mock_strategy.ride — Mock strategy for deterministic testing
+# ═══════════════════════════════════════════════════════════════
+#
+# Simulates yield accrual without external protocol dependencies.
+# Use in unit tests and smoke tests.
+# ═══════════════════════════════════════════════════════════════
+
+func keyVaultAddr()       = "strategy:vaultAddr"
+func keyTotalManaged()    = "strategy:totalManaged"
+func keyPendingRewards()  = "strategy:pendingRewards"
+func keyHealth()          = "strategy:health"
+func keyLastReportTs()    = "strategy:lastReportTs"
+func keyInitialized()     = "strategy:initialized"
+func keyAssetId()         = "strategy:assetId"
+func keySimulatedApy()    = "strategy:simulatedApyBps"  # For testing: simulated yield rate
+
+func getVaultAddr()       = getStringValue(this, keyVaultAddr())
+func getTotalManaged()    = valueOrElse(getInteger(this, keyTotalManaged()), 0)
+func getPendingRewards()  = valueOrElse(getInteger(this, keyPendingRewards()), 0)
+func getHealth()          = valueOrElse(getString(this, keyHealth()), "green")
+func getAssetId()         = getStringValue(this, keyAssetId())
+func getSimulatedApy()    = valueOrElse(getInteger(this, keySimulatedApy()), 500) # 5% default
+func isInitialized()      = valueOrElse(getBoolean(this, keyInitialized()), false)
+
+func assetIdToPayment(s: String) = if (s == "DCC") then unit else fromBase58String(s)
+
+@Callable(i)
+func initialize(vaultAddr: String, assetId: String, simulatedApyBps: Int) = {
+  if (isInitialized()) then throw("Already initialized")
+  else [
+    BooleanEntry(keyInitialized(), true),
+    StringEntry(keyVaultAddr(), vaultAddr),
+    StringEntry(keyAssetId(), assetId),
+    IntegerEntry(keySimulatedApy(), simulatedApyBps),
+    IntegerEntry(keyTotalManaged(), 0),
+    IntegerEntry(keyPendingRewards(), 0),
+    StringEntry(keyHealth(), "green"),
+    IntegerEntry(keyLastReportTs(), lastBlock.timestamp)
+  ]
+}
+
+@Callable(i)
+func depositToStrategy() = {
+  let amount  = i.payments[0].amount
+  let managed = getTotalManaged()
+  [IntegerEntry(keyTotalManaged(), managed + amount)]
+}
+
+@Callable(i)
+func withdrawFromStrategy(amount: Int) = {
+  let managed   = getTotalManaged()
+  let assetId   = assetIdToPayment(getAssetId())
+  let vaultAddr = Address(fromBase58String(getVaultAddr()))
+  if (amount > managed) then throw("Insufficient")
+  else [
+    IntegerEntry(keyTotalManaged(), managed - amount),
+    ScriptTransfer(vaultAddr, amount, assetId)
+  ]
+}
+
+# Simulate yield: add a configurable amount to managed
+@Callable(i)
+func simulateYield(yieldAmount: Int) = {
+  let managed = getTotalManaged()
+  [
+    IntegerEntry(keyTotalManaged(), managed + yieldAmount),
+    IntegerEntry(keyPendingRewards(), yieldAmount)
+  ]
+}
+
+@Callable(i)
+func harvest() = {
+  let managed      = getTotalManaged()
+  let pending      = getPendingRewards()
+  let newManaged   = managed  # Already added via simulateYield
+  let vaultAddr    = Address(fromBase58String(getVaultAddr()))
+  strict report = invoke(vaultAddr, "reportHarvest", [newManaged], [])
+  [
+    IntegerEntry(keyPendingRewards(), 0),
+    IntegerEntry(keyLastReportTs(), lastBlock.timestamp)
+  ]
+}
+
+@Callable(i)
+func emergencyExit() = {
+  let managed   = getTotalManaged()
+  let assetId   = assetIdToPayment(getAssetId())
+  let vaultAddr = Address(fromBase58String(getVaultAddr()))
+  if (managed > 0) then [
+    IntegerEntry(keyTotalManaged(), 0),
+    IntegerEntry(keyPendingRewards(), 0),
+    StringEntry(keyHealth(), "red"),
+    ScriptTransfer(vaultAddr, managed, assetId)
+  ] else [StringEntry(keyHealth(), "red")]
+}
+
+@Callable(i)
+func reportTotalManagedAssets() = ([], getTotalManaged())
+@Callable(i)
+func reportPendingRewards() = ([], getPendingRewards())
+@Callable(i)
+func reportHealthStatus() = ([], getHealth())
+@Callable(i)
+func setHealth(status: String) = [StringEntry(keyHealth(), status)]
+
+@Verifier(tx)
+func verify() = sigVerify(tx.bodyBytes, tx.proofs[0], tx.senderPublicKey)

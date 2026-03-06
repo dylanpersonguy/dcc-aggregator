@@ -1,0 +1,37 @@
+{
+  "name": "dcc-aggregator",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Production-grade Yield Aggregator for DecentralChain",
+  "workspaces": [
+    "apps/*",
+    "services/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "build": "turbo run build",
+    "dev": "turbo run dev --parallel",
+    "test": "turbo run test",
+    "test:unit": "turbo run test:unit",
+    "test:smoke": "tsx scripts/smoke/run-all.ts",
+    "lint": "turbo run lint",
+    "format": "prettier --write \"**/*.{ts,tsx,json,md}\"",
+    "deploy:testnet": "tsx scripts/deploy/deploy-testnet.ts",
+    "deploy:mainnet": "tsx scripts/deploy/deploy-mainnet.ts",
+    "keeper:start": "turbo run start --filter=@dcc-agg/keepers",
+    "typecheck": "turbo run typecheck"
+  },
+  "devDependencies": {
+    "turbo": "^2.0.0",
+    "typescript": "^5.4.0",
+    "prettier": "^3.2.0",
+    "eslint": "^8.57.0",
+    "@types/node": "^20.11.0",
+    "tsx": "^4.7.0",
+    "vitest": "^1.4.0"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "packageManager": "pnpm@9.1.0"
+}

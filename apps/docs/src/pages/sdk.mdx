@@ -1,0 +1,73 @@
+# SDK Reference
+
+The `@dcc-agg/sdk` TypeScript package provides a complete client for interacting with DCC Yield Aggregator contracts.
+
+## Installation
+
+```bash
+pnpm add @dcc-agg/sdk
+```
+
+## Quick Start
+
+```typescript
+import { NodeClient, VaultClient, SeedSigner } from '@dcc-agg/sdk';
+
+const node = new NodeClient({
+  nodeUrl: 'https://testnet.decentralchain.io',
+  chainId: 'T',
+});
+
+const signer = new SeedSigner('your seed phrase', 'T');
+const vaults = new VaultClient(node, registryAddress);
+
+// List all vaults
+const allVaults = await vaults.listVaults();
+
+// Deposit 10 DCC
+const tx = await vaults.deposit({
+  vaultId: allVaults[0].vaultId,
+  amount: 10_00000000n,  // 10 DCC in 8-decimal precision
+  signer,
+});
+```
+
+## Core Classes
+
+### `NodeClient`
+Low-level DCC node API wrapper. Handles data queries, balance lookups, tx broadcast, and waiting for confirmation.
+
+### `VaultClient`
+High-level vault operations:
+- `listVaults()` — enumerate all registered vaults
+- `getVaultState(vaultId)` — current TVL, share price, fees, pause status
+- `getUserPosition(vaultId, address)` — user's shares and value
+- `previewDeposit(vaultId, amount)` / `previewWithdraw(vaultId, shares)`
+- `deposit(params)` / `withdraw(params)`
+
+### `StrategyClient`
+Strategy operations (typically used by keepers):
+- `harvest(vaultId, signer)`
+- `emergencyExit(vaultId, signer)`
+- `getStrategyReport(vaultId)`
+
+### `AnalyticsClient`
+APY and TVL analytics:
+- `takeSnapshot(vaultId)` — record current state for APY calculation
+- `getLatestApy(vaultId)` / `get7dApy(vaultId)`
+- `getTvl(vaultId)`
+
+### Signers
+- `SeedSigner(seed, chainId)` — for keepers, CLI, scripts
+- `BrowserSigner()` — for web app (Cubensis Connect integration)
+
+## Math Utilities
+
+All math uses `BigInt` with 8-decimal precision (1 DCC = 100_000_000):
+
+```typescript
+import { calcSharesOnDeposit, calcAssetsOnWithdraw } from '@dcc-agg/sdk';
+
+const shares = calcSharesOnDeposit(amount, totalShares, totalAssets);
+const assets = calcAssetsOnWithdraw(shares, totalShares, totalAssets);
+```

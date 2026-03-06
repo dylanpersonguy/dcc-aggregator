@@ -1,0 +1,31 @@
+{-# STDLIB_VERSION 6 #-}
+{-# CONTENT_TYPE LIBRARY #-}
+{-# SCRIPT_TYPE ACCOUNT #-}
+
+# ═══════════════════════════════════════════════════════════════
+# errors.ride — Standardized error codes
+# ═══════════════════════════════════════════════════════════════
+
+let ERR_NOT_AUTHORIZED       = "E001: Not authorized"
+let ERR_PAUSED               = "E002: Contract is paused"
+let ERR_VAULT_PAUSED         = "E003: Vault is paused"
+let ERR_VAULT_NOT_FOUND      = "E004: Vault not found"
+let ERR_VAULT_EXISTS         = "E005: Vault already exists"
+let ERR_STRATEGY_NOT_APPROVED= "E006: Strategy not approved"
+let ERR_INVALID_ASSET        = "E007: Invalid asset"
+let ERR_ZERO_AMOUNT          = "E008: Zero amount"
+let ERR_DEPOSIT_CAP_EXCEEDED = "E009: Deposit cap exceeded"
+let ERR_INSUFFICIENT_SHARES  = "E010: Insufficient shares"
+let ERR_INSUFFICIENT_IDLE    = "E011: Insufficient idle assets for withdrawal"
+let ERR_MIN_SHARES           = "E012: Below minimum shares issuance"
+let ERR_HARVEST_COOLDOWN     = "E013: Harvest cooldown not elapsed"
+let ERR_SLIPPAGE_EXCEEDED    = "E014: Slippage threshold exceeded"
+let ERR_ZERO_TOTAL_SUPPLY    = "E015: Zero total supply"
+let ERR_STRATEGY_UNHEALTHY   = "E016: Strategy health check failed"
+let ERR_INVALID_FEE          = "E017: Fee exceeds maximum"
+let ERR_ALREADY_INITIALIZED  = "E018: Already initialized"
+let ERR_NOT_INITIALIZED      = "E019: Not initialized"
+let ERR_INVALID_VAULT_ID     = "E020: Invalid vault ID"
+let ERR_STRATEGY_ACTIVE      = "E021: Strategy still active"
+let ERR_NO_PROFIT            = "E022: No profit to harvest"
+let ERR_RECALL_REQUIRED      = "E023: Must recall from strategy first"

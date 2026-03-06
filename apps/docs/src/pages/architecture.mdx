@@ -1,0 +1,58 @@
+# Architecture
+
+## System Layers
+
+```
+┌─────────────────────────────────────────┐
+│  Web App (Next.js)  │  Docs (Nextra)    │  ← Presentation
+├─────────────────────────────────────────┤
+│  @dcc-agg/sdk  │  @dcc-agg/ui          │  ← Shared Packages
+├─────────────────────────────────────────┤
+│  Keeper Service (Node.js)               │  ← Automation
+├─────────────────────────────────────────┤
+│  VaultRegistry  │  VaultCore  │ Strategy│  ← RIDE Contracts
+├─────────────────────────────────────────┤
+│  DecentralChain (DCC L1)                │  ← Blockchain
+└─────────────────────────────────────────┘
+```
+
+## Data Flow — Deposit
+
+1. User enters amount in web app
+2. `useDeposit` hook calls `VaultClient.deposit()`
+3. SDK builds InvokeScript TX → signs via BrowserSigner
+4. TX broadcast to DCC node
+5. `vault_core.ride` `deposit()` callable:
+   - Validates payment, checks caps & pause state
+   - Calculates shares: `amount × totalShares / totalAssets`
+   - Mints dead shares on first deposit (bootstrap protection)
+   - Updates `totalAssets`, `totalShares`, `userShares`
+
+## Data Flow — Harvest
+
+1. Keeper cron fires `HarvestJob`
+2. Checks vault health (must be GREEN/YELLOW)
+3. Checks cooldown elapsed since last harvest
+4. Calls `StrategyClient.harvest()` → InvokeScript TX
+5. Strategy contract harvests yield, reports back to vault
+6. Vault updates `totalAssets`, `highWaterMark`, takes performance fee
+
+## State Schema
+
+All state is stored on-chain in contract data storage using namespaced colon-delimited keys:
+
+| Key Pattern | Type | Description |
+|-------------|------|-------------|
+| `vault:totalAssets:<id>` | Int | Total assets under management |
+| `vault:totalShares:<id>` | Int | Total outstanding shares |
+| `vault:sharePrice:<id>` | Int | Current share price (8 decimals) |
+| `vault:userShares:<id>:<addr>` | Int | User's share balance |
+| `vault:strategy:<id>` | String | Strategy contract address |
+| `role:<role>:<addr>` | Boolean | Role assignment |
+
+## Fee Model
+
+- **Management fee**: 2% annualized, charged pro-rata on harvest
+- **Performance fee**: 10% on profit above high-water mark
+- **Withdrawal fee**: 0.1% on assets withdrawn
+- All fees have hard caps enforced in contract (5%, 30%, 1%)

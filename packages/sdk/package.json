@@ -1,0 +1,26 @@
+{
+  "name": "@dcc-agg/sdk",
+  "version": "0.1.0",
+  "private": true,
+  "description": "TypeScript SDK for DCC Yield Aggregator",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "scripts": {
+    "build": "tsc",
+    "dev": "tsc --watch",
+    "test": "vitest run",
+    "test:unit": "vitest run",
+    "lint": "eslint src/",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@decentralchain/transactions": "^5.0.0",
+    "@decentralchain/node-api-js": "^2.0.0",
+    "@decentralchain/signer": "^2.0.0",
+    "@decentralchain/data-entities": "^3.0.0"
+  },
+  "devDependencies": {
+    "typescript": "^5.4.0",
+    "vitest": "^1.4.0"
+  }
+}

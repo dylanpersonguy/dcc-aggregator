@@ -1,0 +1,104 @@
+{-# STDLIB_VERSION 6 #-}
+{-# CONTENT_TYPE LIBRARY #-}
+{-# SCRIPT_TYPE ACCOUNT #-}
+
+# ═══════════════════════════════════════════════════════════════
+# math.ride — Share accounting and fee math
+# ═══════════════════════════════════════════════════════════════
+
+# ─── Share Math ───────────────────────────────────────────────
+
+# Calculate shares to mint on deposit.
+# First depositor: 1:1 minus bootstrap dead shares.
+# Subsequent: pro-rata based on totalAssets.
+# Rounds DOWN to protect existing shareholders.
+func calcSharesOnDeposit(
+  depositAmount: Int,
+  totalShares: Int,
+  totalAssets: Int,
+  bootstrapShares: Int
+) = {
+  if (totalShares == 0) then {
+    # First deposit: mint 1:1, lock bootstrapShares as dead shares
+    let shares = depositAmount - bootstrapShares
+    if (shares <= 0) then throw("Deposit too small for bootstrap")
+    else shares
+  } else {
+    # Pro-rata: rounds DOWN
+    fraction(depositAmount, totalShares, totalAssets)
+  }
+}
+
+# Calculate assets to return on withdrawal.
+# Rounds DOWN to protect the vault.
+func calcAssetsOnWithdraw(
+  sharesIn: Int,
+  totalShares: Int,
+  totalAssets: Int
+) = {
+  if (totalShares == 0) then throw("Zero total shares")
+  else fraction(sharesIn, totalAssets, totalShares)
+}
+
+# ─── Preview Functions ────────────────────────────────────────
+
+# Preview how many shares a deposit would yield (read-only math)
+func previewDeposit(
+  depositAmount: Int,
+  totalShares: Int,
+  totalAssets: Int,
+  bootstrapShares: Int
+) = calcSharesOnDeposit(depositAmount, totalShares, totalAssets, bootstrapShares)
+
+# Preview how many assets a share burn would yield (read-only math)
+func previewWithdraw(
+  sharesIn: Int,
+  totalShares: Int,
+  totalAssets: Int
+) = calcAssetsOnWithdraw(sharesIn, totalShares, totalAssets)
+
+# ─── Fee Math ─────────────────────────────────────────────────
+
+# Apply basis-point fee. Returns (netAmount, feeAmount).
+# Rounds fee UP (conservative = more fee).
+func applyFeeBps(amount: Int, feeBps: Int) = {
+  let fee = fraction(amount, feeBps, 10_000, CEILING)
+  let net = amount - fee
+  (net, fee)
+}
+
+# Calculate management fee accrued since last harvest.
+# Pro-rated by time elapsed.
+func calcManagementFee(
+  totalAssets: Int,
+  feeBps: Int,
+  lastHarvestTs: Int,
+  currentTs: Int
+) = {
+  let elapsed = currentTs - lastHarvestTs
+  if (elapsed <= 0) then 0
+  else {
+    # annualFee = totalAssets * feeBps / 10_000
+    # proratedFee = annualFee * elapsed / MS_PER_YEAR
+    fraction(
+      fraction(totalAssets, feeBps, 10_000),
+      elapsed,
+      31_557_600_000  # MS_PER_YEAR
+    )
+  }
+}
+
+# Calculate performance fee on realized profit.
+func calcPerformanceFee(profit: Int, feeBps: Int) = {
+  if (profit <= 0) then 0
+  else fraction(profit, feeBps, 10_000, CEILING)
+}
+
+# ─── Share Price ──────────────────────────────────────────────
+
+# Returns share price in asset units scaled to PRECISION_8.
+# sharePrice = totalAssets * 1e8 / totalShares
+func calcSharePrice(totalAssets: Int, totalShares: Int) = {
+  if (totalShares == 0) then 100_000_000  # 1:1 default
+  else fraction(totalAssets, 100_000_000, totalShares)
+}

@@ -1,0 +1,227 @@
+{-# STDLIB_VERSION 6 #-}
+{-# CONTENT_TYPE DAPP #-}
+{-# SCRIPT_TYPE ACCOUNT #-}
+
+# ═══════════════════════════════════════════════════════════════
+# strategy_base.ride — Strategy adapter base / reference impl
+# ═══════════════════════════════════════════════════════════════
+#
+# All strategy adapters must implement:
+#   - depositToStrategy(amount)
+#   - withdrawFromStrategy(amount)
+#   - harvest()
+#   - emergencyExit()
+#   - reportTotalManagedAssets() -> Int
+#   - reportPendingRewards() -> Int
+#   - reportHealthStatus() -> String
+#
+# Strategies MUST only accept calls from the authorized vault.
+# Strategies MUST NOT accept direct user deposits.
+# ═══════════════════════════════════════════════════════════════
+
+# ─── Keys ─────────────────────────────────────────────────────
+
+func keyVaultAddr()        = "strategy:vaultAddr"
+func keyRegistryAddr()     = "strategy:registryAddr"
+func keyTotalManaged()     = "strategy:totalManaged"
+func keyPendingRewards()   = "strategy:pendingRewards"
+func keyHealth()           = "strategy:health"
+func keyLastReportTs()     = "strategy:lastReportTs"
+func keyInitialized()      = "strategy:initialized"
+func keyProtocolAddr()     = "strategy:protocolAddr"
+func keyAssetId()          = "strategy:assetId"
+
+# ─── Getters ──────────────────────────────────────────────────
+
+func getVaultAddr()      = getStringValue(this, keyVaultAddr())
+func getRegistryAddr()   = getStringValue(this, keyRegistryAddr())
+func getTotalManaged()   = valueOrElse(getInteger(this, keyTotalManaged()), 0)
+func getPendingRewards() = valueOrElse(getInteger(this, keyPendingRewards()), 0)
+func getHealth()         = valueOrElse(getString(this, keyHealth()), "green")
+func getAssetId()        = getStringValue(this, keyAssetId())
+func getProtocolAddr()   = getStringValue(this, keyProtocolAddr())
+func isInitialized()     = valueOrElse(getBoolean(this, keyInitialized()), false)
+
+# ─── Auth ─────────────────────────────────────────────────────
+
+func requireVault(caller: Address) = {
+  let vaultAddr = getVaultAddr()
+  let callerStr = toBase58String(caller.bytes)
+  if (callerStr != vaultAddr) then throw("E001: Only vault can call strategy")
+  else true
+}
+
+func requireKeeper(caller: Address) = {
+  let registry = Address(fromBase58String(getRegistryAddr()))
+  let callerStr = toBase58String(caller.bytes)
+  let isKp = valueOrElse(getBoolean(registry, "role:keeper:" + callerStr), false)
+  let isAd = valueOrElse(getBoolean(registry, "role:admin:" + callerStr), false)
+  if (!isKp && !isAd) then throw("E001: Not authorized")
+  else true
+}
+
+func requireAdminOrGuardian(caller: Address) = {
+  let registry = Address(fromBase58String(getRegistryAddr()))
+  let callerStr = toBase58String(caller.bytes)
+  let isAd = valueOrElse(getBoolean(registry, "role:admin:" + callerStr), false)
+  let isGu = valueOrElse(getBoolean(registry, "role:guardian:" + callerStr), false)
+  if (!isAd && !isGu) then throw("E001: Not authorized")
+  else true
+}
+
+func assetIdToPayment(assetStr: String) =
+  if (assetStr == "DCC") then unit
+  else fromBase58String(assetStr)
+
+# ─── Initialize ───────────────────────────────────────────────
+
+@Callable(i)
+func initialize(
+  vaultAddr: String,
+  registryAddr: String,
+  assetId: String,
+  protocolAddr: String
+) = {
+  if (isInitialized()) then throw("E018: Already initialized")
+  else if (i.caller != this) then throw("E001: Not authorized")
+  else [
+    BooleanEntry(keyInitialized(), true),
+    StringEntry(keyVaultAddr(), vaultAddr),
+    StringEntry(keyRegistryAddr(), registryAddr),
+    StringEntry(keyAssetId(), assetId),
+    StringEntry(keyProtocolAddr(), protocolAddr),
+    IntegerEntry(keyTotalManaged(), 0),
+    IntegerEntry(keyPendingRewards(), 0),
+    StringEntry(keyHealth(), "green"),
+    IntegerEntry(keyLastReportTs(), lastBlock.timestamp)
+  ]
+}
+
+# ─── Deposit to Strategy ─────────────────────────────────────
+# Called by VaultCore via pushToStrategy → transfer arrives as payment
+
+@Callable(i)
+func depositToStrategy() = {
+  strict _ = requireVault(i.caller)
+  let payment = i.payments[0]
+  let amount  = payment.amount
+  let managed = getTotalManaged()
+
+  # In a real adapter, this would deposit into the underlying protocol.
+  # For the base implementation, we just track the amount.
+  # Override point: invoke underlying protocol deposit here.
+
+  [
+    IntegerEntry(keyTotalManaged(), managed + amount),
+    IntegerEntry(keyLastReportTs(), lastBlock.timestamp)
+  ]
+}
+
+# ─── Withdraw from Strategy ──────────────────────────────────
+# Called by VaultCore.recallFromStrategy
+
+@Callable(i)
+func withdrawFromStrategy(amount: Int) = {
+  strict _ = requireVault(i.caller)
+  let managed    = getTotalManaged()
+  let assetId    = assetIdToPayment(getAssetId())
+  let vaultAddr  = Address(fromBase58String(getVaultAddr()))
+
+  if (amount > managed) then throw("E011: Insufficient managed assets")
+  else {
+    # In a real adapter, withdraw from underlying protocol first.
+    # Then send back to vault.
+    [
+      IntegerEntry(keyTotalManaged(), managed - amount),
+      ScriptTransfer(vaultAddr, amount, assetId)
+    ]
+  }
+}
+
+# ─── Harvest ──────────────────────────────────────────────────
+# Keeper calls to claim and compound rewards
+
+@Callable(i)
+func harvest() = {
+  strict _ = requireKeeper(i.caller)
+
+  let managed = getTotalManaged()
+  let pending = getPendingRewards()
+
+  # In a real adapter:
+  # 1. Claim rewards from protocol
+  # 2. Swap rewards to vault asset
+  # 3. Re-deposit compounded amount
+  # 4. Report new totalManaged to vault
+
+  # For base, we simulate adding pending rewards to managed
+  let newManaged = managed + pending
+
+  let vaultAddr = Address(fromBase58String(getVaultAddr()))
+  strict result = invoke(vaultAddr, "reportHarvest", [newManaged], [])
+
+  [
+    IntegerEntry(keyTotalManaged(), newManaged),
+    IntegerEntry(keyPendingRewards(), 0),
+    IntegerEntry(keyLastReportTs(), lastBlock.timestamp)
+  ]
+}
+
+# ─── Emergency Exit ───────────────────────────────────────────
+# Guardian/Admin: withdraw everything back to vault immediately
+
+@Callable(i)
+func emergencyExit() = {
+  strict _ = requireAdminOrGuardian(i.caller)
+
+  let managed   = getTotalManaged()
+  let assetId   = assetIdToPayment(getAssetId())
+  let vaultAddr = Address(fromBase58String(getVaultAddr()))
+
+  # In a real adapter: force withdraw everything from protocol
+  # Then transfer all back to vault
+
+  if (managed > 0) then [
+    IntegerEntry(keyTotalManaged(), 0),
+    IntegerEntry(keyPendingRewards(), 0),
+    StringEntry(keyHealth(), "red"),
+    IntegerEntry(keyLastReportTs(), lastBlock.timestamp),
+    ScriptTransfer(vaultAddr, managed, assetId)
+  ]
+  else [
+    StringEntry(keyHealth(), "red"),
+    IntegerEntry(keyLastReportTs(), lastBlock.timestamp)
+  ]
+}
+
+# ─── Reporting ────────────────────────────────────────────────
+
+@Callable(i)
+func reportTotalManagedAssets() = {
+  ([], getTotalManaged())
+}
+
+@Callable(i)
+func reportPendingRewards() = {
+  ([], getPendingRewards())
+}
+
+@Callable(i)
+func reportHealthStatus() = {
+  ([], getHealth())
+}
+
+# ─── Health Update (keeper) ───────────────────────────────────
+
+@Callable(i)
+func updateHealth(status: String) = {
+  strict _ = requireKeeper(i.caller)
+  if (status != "green" && status != "yellow" && status != "red")
+  then throw("Invalid health status")
+  else [StringEntry(keyHealth(), status)]
+}
+
+@Verifier(tx)
+func verify() = {
+  sigVerify(tx.bodyBytes, tx.proofs[0], tx.senderPublicKey)
+}

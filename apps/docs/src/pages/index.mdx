@@ -1,0 +1,32 @@
+# DCC Yield Aggregator
+
+Welcome to the documentation for the **DCC Yield Aggregator** — an automated yield vault protocol built on DecentralChain.
+
+## Quick Links
+
+- [Architecture Overview](/architecture) — system design, data flows, state schema
+- [Smart Contracts](/contracts) — RIDE contract reference
+- [SDK Reference](/sdk) — TypeScript SDK for vault & strategy operations
+- [Keeper Service](/keepers) — automated harvest, rebalance, health monitoring
+- [Deployment Guide](/deployment) — testnet & mainnet deploy steps
+- [Security](/security) — threat model, access control, auditing notes
+
+## What is DCC Yield Aggregator?
+
+The DCC Yield Aggregator lets users deposit assets into **vaults** that automatically deploy capital into DeFi strategies on DecentralChain. Key features:
+
+- **Share-based accounting** — ERC-4626-style vault shares with 8-decimal precision
+- **Multiple strategy types** — lending supply, LP farm auto-compound, lending carry, liquid staking
+- **Role-based access control** — admin, guardian, keeper, strategist roles
+- **Automated keeper bots** — harvest, rebalance, health monitoring, emergency exit
+- **Fee model** — management (2%), performance (10%), withdrawal (0.1%) with hard caps
+
+## Vault Types
+
+| Vault | Risk | Strategy |
+|-------|------|----------|
+| Stablecoin Yield | Low | Lending supply |
+| DCC Blue-Chip | Low | Lending supply |
+| DCC/CRStable LP Farm | Medium | LP farm auto-compound |
+| stDCC Liquid Staking | Medium | Liquid staking carry |
+| Aggressive Multi-Strat | High | Multi-strategy rotation |

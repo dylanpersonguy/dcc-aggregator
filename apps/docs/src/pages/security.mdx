@@ -1,0 +1,46 @@
+# Security
+
+## Threat Model
+
+### Smart Contract Risks
+
+| Threat | Mitigation |
+|--------|------------|
+| Reentrancy | RIDE does not support reentrancy — single-threaded execution model |
+| Integer overflow | RIDE Int is 64-bit signed; we use ceiling division and validate bounds |
+| First-depositor manipulation | Dead shares (1000) minted on bootstrap to prevent inflation attacks |
+| Unauthorized access | Role-based access control via VaultRegistry lookups |
+| Share price manipulation | Deposits/withdrawals use atomic on-chain share calculation |
+| Strategy rug | Strategy must be approved by admin; guardian can emergency exit |
+| Fee extraction | Hard caps enforced in contract (mgmt 5%, perf 30%, withdraw 1%) |
+
+### Operational Risks
+
+| Threat | Mitigation |
+|--------|------------|
+| Keeper compromise | Keeper can only harvest/rebalance — cannot withdraw user funds |
+| Stale oracle / report | Health monitor detects stale reports, triggers alerts |
+| Node downtime | SDK retry logic with exponential backoff |
+| Admin key compromise | Multi-sig recommended for mainnet admin (future: on-chain multi-sig) |
+
+## Access Control Matrix
+
+| Action | Admin | Guardian | Keeper | Strategist | User |
+|--------|-------|----------|--------|------------|------|
+| Deploy/initialize | ✅ | | | | |
+| Register vault | ✅ | | | | |
+| Set strategy | ✅ | | | | |
+| Update fees | ✅ | | | | |
+| Grant/revoke role | ✅ | | | | |
+| Pause vault | ✅ | ✅ | | | |
+| Emergency exit | ✅ | ✅ | | | |
+| Harvest | ✅ | | ✅ | | |
+| Push/recall assets | ✅ | | ✅ | | |
+| Deposit | | | | | ✅ |
+| Withdraw | | | | | ✅ (even when paused) |
+
+## Audit Status
+
+- [ ] Internal review complete
+- [ ] External audit scheduled
+- [ ] Bug bounty program launched

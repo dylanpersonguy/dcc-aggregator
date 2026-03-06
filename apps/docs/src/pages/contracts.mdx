@@ -1,0 +1,53 @@
+# Smart Contracts
+
+The protocol's smart contracts are written in **RIDE** (STDLIB v6) for DecentralChain.
+
+## Contract Map
+
+| Contract | File | Purpose |
+|----------|------|---------|
+| VaultRegistry | `core/vault_registry.ride` | Central registry, role management, vault ↔ strategy wiring |
+| VaultCore | `core/vault_core.ride` | Per-vault deposit, withdraw, share accounting, fees |
+| StrategyBase | `strategies/strategy_base.ride` | Reference strategy adapter implementation |
+| FarmAutoCompound | `strategies/farm_auto_compound.ride` | LP farm auto-compound strategy |
+| LendingSupply | `strategies/lending_supply.ride` | Lending supply strategy |
+| LendingCarry | `strategies/lending_carry.ride` | Leveraged lending carry |
+| LiquidStaking | `strategies/liquid_staking.ride` | stDCC liquid staking carry |
+| MockStrategy | `test/mock_strategy.ride` | Deterministic test mock |
+
+## Libraries
+
+| Library | File | Exports |
+|---------|------|---------|
+| Keys | `lib/keys.ride` | Namespaced key schema functions |
+| Constants | `lib/constants.ride` | PRECISION_8, BPS_BASE, fee defaults, vault types |
+| Errors | `lib/errors.ride` | 23 standardized error codes (E001–E023) |
+| Math | `lib/math.ride` | Share math, fee math, preview functions |
+
+## Key Callables — VaultCore
+
+### `deposit()`
+Accepts payment, calculates shares, mints to user. First depositor bootstraps with dead shares.
+
+### `withdraw(shares: Int)`
+Burns shares, calculates assets, applies withdrawal fee, transfers to user. **Works even when paused** for user safety.
+
+### `reportHarvest(profit: Int, loss: Int)`
+Called by strategy after yield harvest. Updates total assets, high-water mark, takes performance fee.
+
+### `setStrategy(strategyAddr: String)`
+Admin-only. Wires a strategy contract to this vault.
+
+### `emergencyMode()`
+Guardian/admin. Enters emergency mode — recalls all strategy assets.
+
+## Access Control
+
+Roles are stored in VaultRegistry and checked by VaultCore:
+
+| Role | Can Do |
+|------|--------|
+| `admin` | All operations, deploy, configure |
+| `guardian` | Pause, emergency exit |
+| `keeper` | Harvest, rebalance, push/recall |
+| `strategist` | Update strategy parameters |

@@ -1,0 +1,47 @@
+{-# STDLIB_VERSION 6 #-}
+{-# CONTENT_TYPE LIBRARY #-}
+{-# SCRIPT_TYPE ACCOUNT #-}
+
+# ═══════════════════════════════════════════════════════════════
+# constants.ride — Protocol-wide constants
+# ═══════════════════════════════════════════════════════════════
+
+let PRECISION_8   = 100_000_000    # 8-decimal precision (1 DCC)
+let BPS_BASE      = 10_000         # 100% in basis points
+let MAX_BPS       = 10_000
+
+# Fee defaults
+let DEFAULT_MANAGEMENT_FEE_BPS  = 200   # 2%
+let DEFAULT_PERFORMANCE_FEE_BPS = 1000  # 10%
+let DEFAULT_WITHDRAW_FEE_BPS    = 10    # 0.1%
+
+# Fee caps
+let MAX_MANAGEMENT_FEE_BPS  = 500   # 5%
+let MAX_PERFORMANCE_FEE_BPS = 3000  # 30%
+let MAX_WITHDRAW_FEE_BPS    = 100   # 1%
+
+# Safety defaults
+let DEFAULT_HARVEST_COOLDOWN_MS     = 3_600_000     # 1 hour
+let DEFAULT_MAX_SLIPPAGE_BPS        = 100           # 1%
+let DEFAULT_MAX_STRATEGY_ALLOC_BPS  = 9500          # 95% — keep 5% idle buffer
+let DEFAULT_MIN_SHARES_ISSUANCE     = 1000          # Minimum shares to prevent dust
+let DEFAULT_BOOTSTRAP_SHARES        = 1000          # Dead shares for first deposit
+
+# Vault status codes
+let VAULT_STATUS_ACTIVE     = "active"
+let VAULT_STATUS_PAUSED     = "paused"
+let VAULT_STATUS_DEPRECATED = "deprecated"
+
+# Strategy health codes
+let HEALTH_GREEN  = "green"
+let HEALTH_YELLOW = "yellow"
+let HEALTH_RED    = "red"
+
+# Vault types
+let VAULT_TYPE_SINGLE_ASSET  = "single_asset"
+let VAULT_TYPE_LP            = "lp"
+let VAULT_TYPE_LENDING       = "lending"
+let VAULT_TYPE_STABLE        = "stable"
+
+# Milliseconds per year (365.25 days)
+let MS_PER_YEAR = 31_557_600_000

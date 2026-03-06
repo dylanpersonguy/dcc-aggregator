@@ -1,0 +1,66 @@
+{-# STDLIB_VERSION 6 #-}
+{-# CONTENT_TYPE LIBRARY #-}
+{-# SCRIPT_TYPE ACCOUNT #-}
+
+# ═══════════════════════════════════════════════════════════════
+# keys.ride — Namespaced storage key schema
+# ═══════════════════════════════════════════════════════════════
+
+# ─── Registry Keys ────────────────────────────────────────────
+
+func keyVaultExists(vaultId: String)      = "registry:vault:exists:" + vaultId
+func keyVaultName(vaultId: String)        = "registry:vault:name:" + vaultId
+func keyVaultAsset(vaultId: String)       = "registry:vault:asset:" + vaultId
+func keyVaultType(vaultId: String)        = "registry:vault:type:" + vaultId
+func keyVaultStatus(vaultId: String)      = "registry:vault:status:" + vaultId
+func keyVaultStrategy(vaultId: String)    = "registry:vault:strategy:" + vaultId
+func keyVaultCoreAddr(vaultId: String)    = "registry:vault:coreAddr:" + vaultId
+
+func keyStrategyApproved(stratAddr: String) = "registry:strategy:approved:" + stratAddr
+func keyStrategyName(stratAddr: String)     = "registry:strategy:name:" + stratAddr
+
+func keyVaultCount() = "registry:vault:count"
+
+# ─── Vault State Keys ────────────────────────────────────────
+
+func keyTotalAssets(vaultId: String)   = "vault:totalAssets:" + vaultId
+func keyIdleAssets(vaultId: String)    = "vault:idleAssets:" + vaultId
+func keyStrategyAssets(vaultId: String)= "vault:strategyAssets:" + vaultId
+func keyTotalShares(vaultId: String)   = "vault:totalShares:" + vaultId
+
+func keyUserShares(vaultId: String, addr: String) =
+  "vault:userShares:" + vaultId + ":" + addr
+
+func keyLastHarvestTs(vaultId: String)     = "vault:lastHarvestTs:" + vaultId
+func keyDepositCap(vaultId: String)        = "vault:depositCap:" + vaultId
+func keyWithdrawFeeBps(vaultId: String)    = "vault:withdrawFeeBps:" + vaultId
+func keyManagementFeeBps(vaultId: String)  = "vault:managementFeeBps:" + vaultId
+func keyPerformanceFeeBps(vaultId: String) = "vault:performanceFeeBps:" + vaultId
+
+# ─── Strategy Reporting Keys ─────────────────────────────────
+
+func keyStratHealth(vaultId: String)          = "strategy:health:" + vaultId
+func keyStratLastReportAssets(vaultId: String) = "strategy:lastReportAssets:" + vaultId
+func keyStratLastReportTs(vaultId: String)    = "strategy:lastReportTs:" + vaultId
+func keyStratPendingRewards(vaultId: String)  = "strategy:pendingRewards:" + vaultId
+
+# ─── Role Keys ───────────────────────────────────────────────
+
+func keyRoleAdmin(addr: String)      = "role:admin:" + addr
+func keyRoleGuardian(addr: String)   = "role:guardian:" + addr
+func keyRoleKeeper(addr: String)     = "role:keeper:" + addr
+func keyRoleStrategist(addr: String) = "role:strategist:" + addr
+func keyFeeRecipient()               = "role:feeRecipient"
+
+# ─── Pause Keys ──────────────────────────────────────────────
+
+func keyPauseGlobal()              = "pause:global"
+func keyPauseVault(vaultId: String)= "pause:vault:" + vaultId
+
+# ─── Config Keys ─────────────────────────────────────────────
+
+func keyMaxSlippageBps()           = "config:maxSlippageBps"
+func keyMaxStrategyAllocationBps() = "config:maxStrategyAllocationBps"
+func keyHarvestCooldownMs()        = "config:harvestCooldownMs"
+func keyMinSharesIssuance()        = "config:minSharesIssuance"
+func keyBootstrapShares()          = "config:bootstrapShares"

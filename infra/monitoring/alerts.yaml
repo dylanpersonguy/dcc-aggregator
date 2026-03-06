@@ -1,0 +1,56 @@
+# ═══════════════════════════════════════════════════════════════
+# Prometheus AlertManager Rules — DCC Keeper Alerts
+# ═══════════════════════════════════════════════════════════════
+
+groups:
+  - name: dcc-keeper
+    rules:
+      # Keeper has not performed a harvest in over 10 minutes
+      - alert: KeeperHarvestStale
+        expr: time() - dcc_keeper_last_harvest_timestamp > 600
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Keeper harvest is stale"
+          description: "No harvest has been executed in the last 10 minutes."
+
+      # Vault health is RED (code 2)
+      - alert: VaultHealthRed
+        expr: dcc_vault_health_code == 2
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Vault health is RED"
+          description: "Vault {{ $labels.vault_id }} health is critical. Emergency exit may trigger."
+
+      # High error rate in keeper jobs
+      - alert: KeeperHighErrorRate
+        expr: rate(dcc_keeper_job_errors_total[5m]) > 0.1
+        for: 3m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High keeper job error rate"
+          description: "Keeper error rate is {{ $value }} errors/sec over the last 5 minutes."
+
+      # TVL drops significantly (> 20% in 1 hour)
+      - alert: TVLDropSignificant
+        expr: (dcc_vault_tvl offset 1h - dcc_vault_tvl) / (dcc_vault_tvl offset 1h) > 0.2
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Significant TVL drop detected"
+          description: "Vault {{ $labels.vault_id }} TVL dropped > 20% in the last hour."
+
+      # Share price decreased (potential loss event)
+      - alert: SharePriceDecrease
+        expr: dcc_vault_share_price < dcc_vault_share_price offset 1h
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Share price decrease detected"
+          description: "Vault {{ $labels.vault_id }} share price declined since last hour."

@@ -1,0 +1,55 @@
+# Keeper Service
+
+The keeper service (`@dcc-agg/keepers`) automates vault operations: harvesting yield, rebalancing allocations, monitoring health, and triggering emergency exits.
+
+## Running
+
+```bash
+# Development
+cd services/keepers
+pnpm dev
+
+# Production (Docker)
+docker build -f infra/docker/Dockerfile.keeper -t dcc-keeper .
+docker run --env-file .env dcc-keeper
+```
+
+## Environment Variables
+
+| Variable | Required | Description |
+|----------|----------|-------------|
+| `DCC_NETWORK` | Yes | `mainnet`, `testnet`, or `local` |
+| `DCC_NODE_URL` | Yes | DCC node API endpoint |
+| `DCC_REGISTRY_ADDRESS` | Yes | VaultRegistry contract address |
+| `DCC_KEEPER_SEED` | Yes | Seed phrase for keeper account |
+| `KEEPER_DRY_RUN` | No | `true` to simulate without broadcasting |
+| `ALERT_WEBHOOK_URL` | No | Webhook URL for alerts |
+
+## Jobs
+
+### HarvestJob
+Runs every 60s. For each vault:
+1. Check strategy health (skip if RED)
+2. Check cooldown since last harvest
+3. Estimate profit — skip if below threshold (0.1 DCC)
+4. Execute harvest via `StrategyClient`
+
+### RebalanceJob
+Runs every 5min. Checks allocation drift:
+- If vault is under-deployed (too much idle), pushes to strategy
+- If vault is over-deployed, recalls from strategy
+- Drift threshold: 5% (500 bps)
+
+### ApySnapshotJob
+Runs every hour. Records current share price and TVL for APY calculation.
+
+### HealthMonitor
+Runs every 30s. For each vault:
+- Checks health code from strategy
+- If RED for >1 check: triggers emergency exit
+- Detects stale reports (no harvest in >2 hours)
+- Sends alerts via webhook
+
+## Idempotency & Retry
+
+All jobs use `withIdempotency()` to prevent duplicate executions within a window, and `withRetry()` for exponential backoff on transient failures.

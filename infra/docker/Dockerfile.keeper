@@ -1,0 +1,39 @@
+# ═══════════════════════════════════════════════════════════════
+# Docker — Keeper Service
+# ═══════════════════════════════════════════════════════════════
+
+FROM node:20-alpine AS builder
+
+WORKDIR /app
+
+# Copy workspace root files
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml turbo.json tsconfig.base.json ./
+
+# Copy only the packages & service needed
+COPY packages/config/ packages/config/
+COPY packages/sdk/ packages/sdk/
+COPY services/keepers/ services/keepers/
+
+# Install pnpm and dependencies
+RUN corepack enable && corepack prepare pnpm@9.1.0 --activate
+RUN pnpm install --frozen-lockfile
+
+# Build
+RUN pnpm turbo run build --filter=@dcc-agg/keepers
+
+# ── Production stage ──────────────────────────────────────────
+FROM node:20-alpine AS runner
+
+WORKDIR /app
+
+RUN addgroup -S keeper && adduser -S keeper -G keeper
+
+COPY --from=builder /app/services/keepers/dist ./dist
+COPY --from=builder /app/node_modules ./node_modules
+COPY --from=builder /app/services/keepers/package.json ./package.json
+
+USER keeper
+
+ENV NODE_ENV=production
+
+CMD ["node", "dist/index.js"]

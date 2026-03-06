@@ -1,0 +1,38 @@
+# ═══════════════════════════════════════════════════════════════
+# Grafana Dashboard — DCC Yield Aggregator Overview
+# Import this JSON into Grafana (ID: dcc-overview)
+# ═══════════════════════════════════════════════════════════════
+
+apiVersion: 1
+providers:
+  - name: 'DCC Aggregator'
+    folder: 'DCC'
+    type: file
+    options:
+      path: /var/lib/grafana/dashboards/dcc
+
+# Dashboard JSON is stored separately; this provisioner config
+# tells Grafana where to find it. In production, create a full
+# dashboard JSON with panels for:
+#
+# Row 1 — Protocol Overview
+#   - Total TVL across all vaults (single stat)
+#   - Total unique depositors (single stat)
+#   - Protocol revenue (management + performance fees, 24h)
+#
+# Row 2 — Vault Metrics (repeat per vault)
+#   - TVL time series
+#   - Share price time series
+#   - APY (7d rolling)
+#   - Deposit/withdraw volume
+#
+# Row 3 — Keeper Health
+#   - Harvest count / hour
+#   - Rebalance count / hour
+#   - Error rate
+#   - Last harvest timestamp per vault
+#
+# Row 4 — Strategy Health
+#   - Health status code per strategy (GREEN/YELLOW/RED)
+#   - Strategy assets vs idle assets ratio
+#   - Utilization rate

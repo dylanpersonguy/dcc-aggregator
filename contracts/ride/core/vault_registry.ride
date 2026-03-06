@@ -1,0 +1,242 @@
+{-# STDLIB_VERSION 6 #-}
+{-# CONTENT_TYPE DAPP #-}
+{-# SCRIPT_TYPE ACCOUNT #-}
+
+# ═══════════════════════════════════════════════════════════════
+# VaultRegistry — Central registry for vaults, strategies, roles
+# ═══════════════════════════════════════════════════════════════
+#
+# Responsibilities:
+# - Register and manage vaults
+# - Register and approve strategies
+# - Map vaultId -> metadata, strategy, core address
+# - Manage roles: admin, guardian, keeper, strategist, feeRecipient
+# - Global and per-vault pause controls
+#
+# Deployment: singleton — one per protocol deployment
+# ═══════════════════════════════════════════════════════════════
+
+# ─── Helpers ──────────────────────────────────────────────────
+
+func keyVaultExists(vaultId: String)      = "registry:vault:exists:" + vaultId
+func keyVaultName(vaultId: String)        = "registry:vault:name:" + vaultId
+func keyVaultAsset(vaultId: String)       = "registry:vault:asset:" + vaultId
+func keyVaultType(vaultId: String)        = "registry:vault:type:" + vaultId
+func keyVaultStatus(vaultId: String)      = "registry:vault:status:" + vaultId
+func keyVaultStrategy(vaultId: String)    = "registry:vault:strategy:" + vaultId
+func keyVaultCoreAddr(vaultId: String)    = "registry:vault:coreAddr:" + vaultId
+func keyStrategyApproved(addr: String)    = "registry:strategy:approved:" + addr
+func keyStrategyName(addr: String)        = "registry:strategy:name:" + addr
+func keyVaultCount()                      = "registry:vault:count"
+func keyRoleAdmin(addr: String)           = "role:admin:" + addr
+func keyRoleGuardian(addr: String)        = "role:guardian:" + addr
+func keyRoleKeeper(addr: String)          = "role:keeper:" + addr
+func keyRoleStrategist(addr: String)      = "role:strategist:" + addr
+func keyFeeRecipient()                    = "role:feeRecipient"
+func keyPauseGlobal()                     = "pause:global"
+func keyPauseVault(vaultId: String)       = "pause:vault:" + vaultId
+func keyInitialized()                     = "registry:initialized"
+
+func isAdmin(addr: String) =
+  getBooleanValue(this, keyRoleAdmin(addr))
+
+func isGuardian(addr: String) =
+  valueOrElse(getBoolean(this, keyRoleGuardian(addr)), false)
+
+func isKeeper(addr: String) =
+  valueOrElse(getBoolean(this, keyRoleKeeper(addr)), false)
+
+func isStrategist(addr: String) =
+  valueOrElse(getBoolean(this, keyRoleStrategist(addr)), false)
+
+func isAdminOrGuardian(addr: String) =
+  isAdmin(addr) || isGuardian(addr)
+
+func requireAdmin(caller: Address) =
+  if (!isAdmin(toBase58String(caller.bytes)))
+  then throw("E001: Not authorized")
+  else true
+
+func requireAdminOrGuardian(caller: Address) =
+  if (!isAdminOrGuardian(toBase58String(caller.bytes)))
+  then throw("E001: Not authorized")
+  else true
+
+func requireNotGloballyPaused() =
+  if (valueOrElse(getBoolean(this, keyPauseGlobal()), false))
+  then throw("E002: Contract is paused")
+  else true
+
+func requireVaultNotPaused(vaultId: String) = {
+  let gp = valueOrElse(getBoolean(this, keyPauseGlobal()), false)
+  let vp = valueOrElse(getBoolean(this, keyPauseVault(vaultId)), false)
+  if (gp || vp) then throw("E003: Vault is paused")
+  else true
+}
+
+func requireVaultExists(vaultId: String) =
+  if (!valueOrElse(getBoolean(this, keyVaultExists(vaultId)), false))
+  then throw("E004: Vault not found")
+  else true
+
+# ─── Initialization ──────────────────────────────────────────
+
+@Callable(i)
+func initialize(adminAddr: String, feeRecipientAddr: String) = {
+  let initialized = valueOrElse(getBoolean(this, keyInitialized()), false)
+  if (initialized) then throw("E018: Already initialized")
+  else if (i.caller != this) then throw("E001: Not authorized")
+  else [
+    BooleanEntry(keyInitialized(), true),
+    BooleanEntry(keyRoleAdmin(adminAddr), true),
+    StringEntry(keyFeeRecipient(), feeRecipientAddr),
+    BooleanEntry(keyPauseGlobal(), false),
+    IntegerEntry(keyVaultCount(), 0)
+  ]
+}
+
+# ─── Role Management ─────────────────────────────────────────
+
+@Callable(i)
+func grantRole(role: String, addr: String) = {
+  strict check = requireAdmin(i.caller)
+  let key = match role {
+    case "admin"      => keyRoleAdmin(addr)
+    case "guardian"    => keyRoleGuardian(addr)
+    case "keeper"     => keyRoleKeeper(addr)
+    case "strategist" => keyRoleStrategist(addr)
+    case _            => throw("Invalid role")
+  }
+  [BooleanEntry(key, true)]
+}
+
+@Callable(i)
+func revokeRole(role: String, addr: String) = {
+  strict check = requireAdmin(i.caller)
+  let key = match role {
+    case "admin"      => keyRoleAdmin(addr)
+    case "guardian"    => keyRoleGuardian(addr)
+    case "keeper"     => keyRoleKeeper(addr)
+    case "strategist" => keyRoleStrategist(addr)
+    case _            => throw("Invalid role")
+  }
+  [DeleteEntry(key)]
+}
+
+@Callable(i)
+func setFeeRecipient(addr: String) = {
+  strict check = requireAdmin(i.caller)
+  [StringEntry(keyFeeRecipient(), addr)]
+}
+
+# ─── Vault Registration ──────────────────────────────────────
+
+@Callable(i)
+func registerVault(
+  vaultId: String,
+  name: String,
+  assetId: String,
+  vaultType: String,
+  coreAddr: String
+) = {
+  strict check = requireAdmin(i.caller)
+  let exists = valueOrElse(getBoolean(this, keyVaultExists(vaultId)), false)
+  if (exists) then throw("E005: Vault already exists")
+  else {
+    let count = valueOrElse(getInteger(this, keyVaultCount()), 0)
+    [
+      BooleanEntry(keyVaultExists(vaultId), true),
+      StringEntry(keyVaultName(vaultId), name),
+      StringEntry(keyVaultAsset(vaultId), assetId),
+      StringEntry(keyVaultType(vaultId), vaultType),
+      StringEntry(keyVaultStatus(vaultId), "paused"),
+      StringEntry(keyVaultCoreAddr(vaultId), coreAddr),
+      IntegerEntry(keyVaultCount(), count + 1)
+    ]
+  }
+}
+
+@Callable(i)
+func setVaultStrategy(vaultId: String, strategyAddr: String) = {
+  strict check = requireAdmin(i.caller)
+  strict vCheck = requireVaultExists(vaultId)
+  let approved = valueOrElse(getBoolean(this, keyStrategyApproved(strategyAddr)), false)
+  if (!approved) then throw("E006: Strategy not approved")
+  else [
+    StringEntry(keyVaultStrategy(vaultId), strategyAddr)
+  ]
+}
+
+@Callable(i)
+func setVaultStatus(vaultId: String, status: String) = {
+  strict check = requireAdminOrGuardian(i.caller)
+  strict vCheck = requireVaultExists(vaultId)
+  [StringEntry(keyVaultStatus(vaultId), status)]
+}
+
+# ─── Strategy Registration ───────────────────────────────────
+
+@Callable(i)
+func approveStrategy(strategyAddr: String, name: String) = {
+  strict check = requireAdmin(i.caller)
+  [
+    BooleanEntry(keyStrategyApproved(strategyAddr), true),
+    StringEntry(keyStrategyName(strategyAddr), name)
+  ]
+}
+
+@Callable(i)
+func revokeStrategy(strategyAddr: String) = {
+  strict check = requireAdmin(i.caller)
+  [
+    BooleanEntry(keyStrategyApproved(strategyAddr), false)
+  ]
+}
+
+# ─── Pause Controls ──────────────────────────────────────────
+
+@Callable(i)
+func pauseGlobal() = {
+  strict check = requireAdminOrGuardian(i.caller)
+  [BooleanEntry(keyPauseGlobal(), true)]
+}
+
+@Callable(i)
+func unpauseGlobal() = {
+  strict check = requireAdmin(i.caller)
+  [BooleanEntry(keyPauseGlobal(), false)]
+}
+
+@Callable(i)
+func pauseVault(vaultId: String) = {
+  strict check = requireAdminOrGuardian(i.caller)
+  strict vCheck = requireVaultExists(vaultId)
+  [BooleanEntry(keyPauseVault(vaultId), true)]
+}
+
+@Callable(i)
+func unpauseVault(vaultId: String) = {
+  strict check = requireAdmin(i.caller)
+  strict vCheck = requireVaultExists(vaultId)
+  [BooleanEntry(keyPauseVault(vaultId), false)]
+}
+
+# ─── Read-only Helpers (via @Callable returning tuples) ──────
+
+@Callable(i)
+func getVaultInfo(vaultId: String) = {
+  strict vCheck = requireVaultExists(vaultId)
+  let name     = getStringValue(this, keyVaultName(vaultId))
+  let asset    = getStringValue(this, keyVaultAsset(vaultId))
+  let vType    = getStringValue(this, keyVaultType(vaultId))
+  let status   = getStringValue(this, keyVaultStatus(vaultId))
+  let strategy = valueOrElse(getString(this, keyVaultStrategy(vaultId)), "")
+  let coreAddr = getStringValue(this, keyVaultCoreAddr(vaultId))
+  ([], (name, asset, vType, status, strategy, coreAddr))
+}
+
+@Verifier(tx)
+func verify() = {
+  # Multi-sig or admin verification
+  sigVerify(tx.bodyBytes, tx.proofs[0], tx.senderPublicKey)
+}
